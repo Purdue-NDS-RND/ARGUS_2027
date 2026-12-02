@@ -51,3 +51,12 @@ With nothing left to chance the model gives the rules' own sums (53.75 and 66.25
 - No field result is in the inputs. The recovery's chance is a guess.
 - The minutes a mission takes and the battery it uses are not modelled (OPS-05 has the slot's clock); second attempts are measured only in a plan given by hand, not searched.
 - The time trial's rank among the other teams is drawn from the middle of the field: nobody's times are known.
+
+## Changed on 2 Dec 2026: a turn for every mission
+
+The lead confirmed that every mission gets its own guaranteed turn, so the three shared slots this note starts from are wrong, and so is the question it was built to argue (may two missions share a flight).
+
+- `tools/score_model.yaml`: `slots: 6`, marked "lead, 2 Dec 2026"; `p_abort_ends_flight` removed; one plan kept ready, `one_turn_each`.
+- `tools/score_model.py`: a turn holds one mission (`check_plan` refuses two); the draw of a failed mission ending its flight, `--per-flight` and the two-a-flight search are gone; the planner now searches the order of the turns ("best order").
+- Before: 34.7 expected, 16.2 at the 10th percentile (one mission a flight, three slots). After: 48.9 and 26.9 in the listed order, 50.1 and 32.8 in the best order. `docs/results/2026-12-02-score-model-own-turns.md`.
+- Not known, and not modelled: how long a turn is, the retry rules, the day-by-day schedule.

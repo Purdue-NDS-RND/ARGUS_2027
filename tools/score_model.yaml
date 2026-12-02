@@ -5,13 +5,13 @@
 # session's guesses, to be replaced by field results as they come. Change a number here, run the tool again,
 # and the plan it prints is the plan for those numbers. Points and penalties are the judges' (sim/judge/score.py,
 # FEATURES.md SIM-08): a test holds the two together.
-slots: 3                  # organiser question 2: assumed three
+slots: 6                  # lead, 2 Dec 2026: every mission gets its own guaranteed turn, so six turns, one mission a turn (before: three shared slots, assumed).
+                          # Not known yet: how long a turn is, the retry rules, the day-by-day schedule
 best_of: 4                # the rules: the best four missions count
 autonomy_bonus: 0.25      # on localisation, drop, delivery and recovery, with no human input
 second_attempt: replaces  # organiser question 21, assumed answer: a second attempt at a mission replaces the first (or: best)
 p_no_human_input: 0.90    # assumption: one flight in ten needs the safety pilot, and loses its bonus
-p_flight_lost: 0.03       # assumption: a flight that ends the day (a crash): every later slot is lost
-p_abort_ends_flight: 0.5  # assumption: half the failed missions end in RTL, so the mission after it in the same flight is not flown
+p_flight_lost: 0.03       # assumption: a flight that ends the day (a crash): every later turn is lost
 
 missions:
   waypoint_navigation:
@@ -69,8 +69,9 @@ missions:
     p_flown: 0.60         # assumption: the sim's G5 passes 10 of 10, but on a stand-in detector and a hook that is not built
     bonus: true
 
-# The two plans the spec keeps ready (decision 23, organiser question 1). A plan is a list of slots, each the
-# missions of its one flight, in the order flown.
+# The plan kept ready: every mission in its own turn (lead, 2 Dec 2026; this settles organiser question 1). A plan
+# is a list of turns in the order flown, each the one mission of its flight. The order of the turns is the
+# organisers' and is not known: this is the order the missions are listed in above, and the tool prints the best
+# order beside it. The order matters only through p_flight_lost.
 plans:
-  one_mission_a_flight: [[recovery], [drop], [delivery]]
-  combined: [[localisation, drop], [time_trial, delivery], [recovery]]
+  one_turn_each: [[waypoint_navigation], [time_trial], [localisation], [drop], [delivery], [recovery]]

@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""The scoring model and slot planner (OPS-04): what a slot plan is worth, and which plan is worth most.
+"""The scoring model and turn planner (OPS-04): what a plan of turns is worth, and which order is worth most.
 
-  python3 tools/score_model.py                              # the two plans kept ready, and the best plan found
+  python3 tools/score_model.py                              # the plan kept ready, and the best order found
   python3 tools/score_model.py --inputs <file> --draws 20000 --seed 1
-  python3 tools/score_model.py --plan "localisation,drop | time_trial,delivery | recovery"
+  python3 tools/score_model.py --plan "recovery | drop | delivery"
   python3 tools/score_model.py --set missions.*.p_flown=0.9 --set p_flight_lost=0.1       # what if
 
 A Monte Carlo over the missions' chances (tools/score_model.yaml: each number
-with where it comes from). One draw is one competition: every slot's flight
-is flown, each mission in it scores what the judges' rules give for a drawn
+with where it comes from). One draw is one competition: every turn's flight
+is flown, its mission scores what the judges' rules give for a drawn
 outcome, and the best `best_of` missions are added up.
+
+Every mission has its own guaranteed turn (lead, 2 Dec 2026): a turn holds
+one mission, and a mission that fails costs the missions after it nothing.
+How long a turn is, the retry rules and the day-by-day schedule are not
+known, and none of them is modelled.
 
 What a draw holds:
 
@@ -20,18 +25,16 @@ What a draw holds:
     mission that is not flown, or fails, scores nothing.
   - The four bonus missions gain the autonomy bonus when the flight had no
     human input.
-  - In a flight of two missions the second is flown only if the first did
-    not fail in a way that ends the flight.
-  - A flight can be lost for good: every slot after it is then lost too.
+  - A flight can be lost for good (a crash): every turn after it is then
+    lost too. This is the one way an earlier turn costs a later one.
   - A mission may be attempted twice (in a plan given with --plan). What the
     second attempt does to the first's score is an input, `second_attempt`:
     `replaces` (it stands, whatever it scores: the assumed answer to
     organiser question 21) or `best`.
 
-The planner tries every way of putting the missions into the slots, one a
-flight and up to `--per-flight` a flight, on the same draws, and names the
-best. That is the argument behind organiser question 1 (may missions be
-combined in one flight?): the two answers are two rows of the table.
+The planner tries every order of the missions over the turns, on the same
+draws, and names the best. The order is the organisers' to set: the best
+order and the plan kept ready are the two ends of what it can cost.
 
 The numbers are only as good as the inputs: most are sim results or
 assumptions until the field gives better. No ROS imports; numpy and yaml.
@@ -40,7 +43,6 @@ assumptions until the field gives better. No ROS imports; numpy and yaml.
 from __future__ import annotations
 
 import argparse
-import itertools
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -55,7 +57,7 @@ KINDS = {
     "list": ("items", "points_each", "p_each", "p_wrong", "wrong_penalty"),
     "distance": ("max_points", "points_per_metre", "miss_median_m", "miss_p95_m", "p_penalty", "penalty"),
 }
-TOP = ("slots", "best_of", "autonomy_bonus", "second_attempt", "p_no_human_input", "p_flight_lost", "p_abort_ends_flight", "missions", "plans")
+TOP = ("slots", "best_of", "autonomy_bonus", "second_attempt", "p_no_human_input", "p_flight_lost", "missions", "plans")
 SECOND_ATTEMPTS = ("replaces", "best")  # organiser question 21: what a second attempt at a mission does to the first's score
 MAX_ATTEMPTS = 2
 Plan = List[List[str]]
@@ -84,7 +86,7 @@ def _probability(value: Any, what: str) -> float:
 def check_inputs(data: Any, where: str = "inputs") -> Dict[str, Any]:
     if not isinstance(data, dict) or set(data) != set(TOP):
         raise ModelError(f"{where}: the inputs have exactly {', '.join(TOP)}")
-    for key in ("p_no_human_input", "p_flight_lost", "p_abort_ends_flight"):
+    for key in ("p_no_human_input", "p_flight_lost"):
         _probability(data[key], f"{where}: {key}")
     if data["second_attempt"] not in SECOND_ATTEMPTS:
         raise ModelError(f"{where}: second_attempt is one of {', '.join(SECOND_ATTEMPTS)}")
@@ -119,7 +121,10 @@ def check_inputs(data: Any, where: str = "inputs") -> Dict[str, Any]:
 
 def check_plan(plan: Any, inputs: Dict[str, Any], where: str = "plan") -> Plan:
     if not isinstance(plan, list) or len(plan) > inputs["slots"] or not all(isinstance(flight, list) for flight in plan):
-        raise ModelError(f"{where}: a plan is a list of at most {inputs['slots']} slots, each a list of the missions of its flight")
+        raise ModelError(f"{where}: a plan is a list of at most {inputs['slots']} turns, each a list of the one mission of its flight (or of none)")
+    crowded = [", ".join(map(str, flight)) for flight in plan if len(flight) > 1]
+    if crowded:
+        raise ModelError(f"{where}: every mission has its own turn, one mission a turn (lead, 2 Dec 2026); not: {'; '.join(crowded)}")
     flown = [mission for flight in plan for mission in flight]
     unknown = sorted(set(flown) - set(inputs["missions"]))
     if unknown:
@@ -131,7 +136,7 @@ def check_plan(plan: Any, inputs: Dict[str, Any], where: str = "plan") -> Plan:
 
 
 def parse_plan(text: str) -> Plan:
-    """ "localisation,drop | time_trial,delivery | recovery" -> [["localisation", "drop"], ["time_trial", "delivery"], ["recovery"]]."""
+    """ "recovery | drop | delivery" -> [["recovery"], ["drop"], ["delivery"]]. (A comma in a turn would make it two missions, which check_plan refuses.)"""
     return [[mission.strip() for mission in flight.split(",") if mission.strip()] for flight in text.split("|")]
 
 
@@ -145,17 +150,15 @@ class Draws:
         # By mission, one entry for each attempt it may be given (a second attempt has its own luck):
         self.score: Dict[str, List[np.ndarray]] = {}  # the points before the bonus, if it is flown to its end
         self.done: Dict[str, List[np.ndarray]] = {}  # whether the mission, once begun, is flown and scores at all
-        self.ends_flight: Dict[str, List[np.ndarray]] = {}  # whether its failure ends the flight
         for name, mission in inputs["missions"].items():
-            self.done[name], self.ends_flight[name], self.score[name] = [], [], []
+            self.done[name], self.score[name] = [], []
         for attempt in range(MAX_ATTEMPTS):  # every first attempt is drawn before any second, so a plan with no second attempt has the luck it always had
             for name, mission in inputs["missions"].items():
                 self.done[name].append(rng.random(count) < mission["p_flown"])
-                self.ends_flight[name].append(~self.done[name][attempt] & (rng.random(count) < inputs["p_abort_ends_flight"]))
                 self.score[name].append(self._points(rng, mission, count))
         slots = inputs["slots"]
-        self.clean = rng.random((count, slots)) < inputs["p_no_human_input"]  # by slot: the flight had no human input
-        self.lost = rng.random((count, slots)) < inputs["p_flight_lost"]  # by slot: the flight ends the day
+        self.clean = rng.random((count, slots)) < inputs["p_no_human_input"]  # by turn: the flight had no human input
+        self.lost = rng.random((count, slots)) < inputs["p_flight_lost"]  # by turn: the flight ends the day
 
     @staticmethod
     def _points(rng, mission: Dict[str, Any], count: int) -> np.ndarray:
@@ -181,7 +184,7 @@ class Draws:
         day_alive = np.ones(self.count, dtype=bool)
         attempts = {name: 0 for name in self.names}
         for slot, flight in enumerate(plan):
-            flying = day_alive.copy()
+            flying = day_alive  # a turn holds one mission (check_plan): nothing in it can cost another
             for name in flight:
                 mission, attempt, column = self.inputs["missions"][name], attempts[name], self.names.index(name)
                 attempts[name] += 1
@@ -193,8 +196,7 @@ class Draws:
                     out[:, column] = np.maximum(out[:, column], scored)
                 else:  # replaces: a second attempt that is begun stands, whatever it scores; one that is never begun changes nothing
                     out[:, column] = np.where(flying, scored, out[:, column])
-                flying = flying & ~self.ends_flight[name][attempt]
-            if flight:  # a slot with no flight loses nothing
+            if flight:  # a turn with no flight loses nothing
                 day_alive = day_alive & ~self.lost[:, slot]
         return out
 
@@ -211,14 +213,12 @@ def summary(draws: Draws, plan: Plan) -> Dict[str, Any]:
             "by_mission": {name: float(value) for name, value in zip(draws.names, by_mission) if any(name in flight for flight in plan)}}  # fmt: skip
 
 
-def all_plans(missions: Sequence[str], slots: int, per_flight: int) -> List[Plan]:
-    """Every plan with each mission flown once at most: each slot a flight of up to `per_flight` missions in order. Slots are tried in every order.
+def all_plans(missions: Sequence[str], slots: int) -> List[Plan]:
+    """Every plan with each mission flown once at most: each turn one mission or none, in every order.
 
     Second attempts are not searched (a plan given by hand may have them): the search is of what to fly, not of what to repeat.
     """
-    flights: List[Tuple[str, ...]] = [()]
-    for size in range(1, per_flight + 1):
-        flights += list(itertools.permutations(missions, size))
+    flights: List[Tuple[str, ...]] = [()] + [(mission,) for mission in missions]
     plans = []
 
     def fill(chosen: List[Tuple[str, ...]], used: frozenset) -> None:
@@ -234,10 +234,10 @@ def all_plans(missions: Sequence[str], slots: int, per_flight: int) -> List[Plan
     return plans
 
 
-def best_plan(draws: Draws, per_flight: int) -> Dict[str, Any]:
-    """The plan with the highest mean total among all with up to `per_flight` missions a flight."""
+def best_plan(draws: Draws) -> Dict[str, Any]:
+    """The plan with the highest mean total: which missions to fly, and in which order of turns."""
     best, best_mean = None, -1.0
-    for plan in all_plans(draws.names, draws.inputs["slots"], per_flight):
+    for plan in all_plans(draws.names, draws.inputs["slots"]):
         mean = float(draws.totals(plan).mean())
         if mean > best_mean + 1.0e-9:
             best, best_mean = plan, mean
@@ -276,17 +276,15 @@ def plan_text(plan: Plan) -> str:
     return " | ".join(", ".join(flight) if flight else "(no flight)" for flight in plan)
 
 
-def report(inputs: Dict[str, Any], count: int, seed: int, per_flight: int, extra: Optional[Plan] = None, search_draws: int = 2000) -> List[str]:
+def report(inputs: Dict[str, Any], count: int, seed: int, extra: Optional[Plan] = None, search_draws: int = 2000) -> List[str]:
     draws = Draws(inputs, count, seed)
     rows = [(name, summary(draws, plan)) for name, plan in (inputs["plans"] or {}).items()]
     if extra is not None:
         rows.append(("given", summary(draws, check_plan(extra, inputs))))
     search = Draws(inputs, min(count, search_draws), seed)  # the search is on fewer draws; its winners are then measured on all of them
-    for limit in sorted({1, per_flight}):
-        found = best_plan(search, limit)["plan"]
-        rows.append((f"best, {limit} a flight", summary(draws, found)))
-    lines = [f"{count} draws, seed {seed}; the best {inputs['best_of']} missions of {inputs['slots']} slots count", "",
-             f"{'plan':<24}{'mean':>7}{'p10':>7}{'p50':>7}{'p90':>7}  slots"]  # fmt: skip
+    rows.append(("best order", summary(draws, best_plan(search)["plan"])))
+    lines = [f"{count} draws, seed {seed}; the best {inputs['best_of']} missions of {inputs['slots']} turns count, one mission a turn", "",
+             f"{'plan':<24}{'mean':>7}{'p10':>7}{'p50':>7}{'p90':>7}  turns"]  # fmt: skip
     for name, row in rows:
         lines.append(f"{name:<24}{row['mean']:>7.1f}{row['p10']:>7.1f}{row['p50']:>7.1f}{row['p90']:>7.1f}  {plan_text(row['plan'])}")
     lines.append("")
@@ -296,20 +294,19 @@ def report(inputs: Dict[str, Any], count: int, seed: int, per_flight: int, extra
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="The scoring model: what a slot plan is worth.")
+    parser = argparse.ArgumentParser(description="The scoring model: what a plan of turns is worth.")
     parser.add_argument("--inputs", default=str(INPUTS))
     parser.add_argument("--draws", type=int, default=20000)
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--per-flight", type=int, default=2, help="how many missions a flight may hold in the planner's search (organiser question 1)")
-    parser.add_argument("--plan", help='a plan to measure too: "localisation,drop | time_trial,delivery | recovery" (a mission may be in it twice)')
+    parser.add_argument("--plan", help='a plan to measure too: "recovery | drop | delivery", one mission a turn (a mission may be in it twice)')
     parser.add_argument("--set", action="append", default=[], metavar="NAME=VALUE",
                         help="change an input for this run: p_flight_lost=0.1, second_attempt=best, missions.drop.p_flown=0.9, or missions.*.p_flown=0.9 for every mission")  # fmt: skip
     args = parser.parse_args(argv)
     try:
         inputs = with_changes(load_inputs(args.inputs), args.set)
-        if args.draws < 100 or not 1 <= args.per_flight <= 3:
-            raise ModelError("--draws is 100 or more and --per-flight is 1 to 3")
-        lines = report(inputs, args.draws, args.seed, args.per_flight, parse_plan(args.plan) if args.plan else None)
+        if args.draws < 100:
+            raise ModelError("--draws is 100 or more")
+        lines = report(inputs, args.draws, args.seed, parse_plan(args.plan) if args.plan else None)
     except ModelError as problem:
         print(f"score_model: {problem}", file=sys.stderr)
         return 2
