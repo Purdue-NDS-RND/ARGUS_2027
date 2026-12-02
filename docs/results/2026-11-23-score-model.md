@@ -1,5 +1,7 @@
 # Scoring model (OPS-04): what the slot plans are worth
 
+**Superseded on 2 Dec 2026:** the three shared slots assumed here are wrong. The lead has confirmed a turn for every mission; the figures for that are in `docs/results/2026-12-02-score-model-own-turns.md`. The rest is as written on the day.
+
 2026-11-23, build machine. `tools/score_model.py` on the inputs committed in `tools/score_model.yaml`: the judges' points and penalties, and a chance for each mission that is either read off a sim gate result or an assumption, each marked as which. No field result is in it yet. A draw is one competition; the best four missions of three slots count.
 
 ```
