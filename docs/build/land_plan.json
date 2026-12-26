@@ -1,0 +1,1020 @@
+{
+ "_about": "Which commits of the integration branch land with which landing group, in the order to pick them. Written by tools/land_plan.py from the branch's own ledger and commit subjects; /land reads it. Do not edit by hand: run the tool again.",
+ "branch": "origin/platform/build-2027",
+ "head": "29be6914832eb33b87e27166596f5ac6af211c6f",
+ "groups": [
+  {
+   "group": "L01",
+   "features": [
+    "SIM-08",
+    "SIM-02",
+    "SIM-01"
+   ],
+   "commits": [
+    {
+     "order": 1,
+     "sha": "3f5e08f6745b7791ccc6a37e015959f2ed7e19af",
+     "subject": "SIM-08: add judges that score a sim run like the organisers"
+    },
+    {
+     "order": 2,
+     "sha": "94f83e4ec4deb9f8ff3d905e90222ffe1dc6f9c1",
+     "subject": "SIM-02: add the Apollo XI site, its world, home and geofence"
+    },
+    {
+     "order": 3,
+     "sha": "e9091e09218269668ec1f84c370c6fbe73ea999e",
+     "subject": "SIM-01: add scenario files, the run-folder builder and the 2027 object models"
+    },
+    {
+     "order": 4,
+     "sha": "41aa3a685ebad974f1e4aea74551dd5aa43fe95a",
+     "subject": "SIM-08: add a geofence judge"
+    },
+    {
+     "order": 6,
+     "sha": "855eb61a8378576e9f9ccd690e37f4e8c97761f0",
+     "subject": "SIM-02: record the scored geofence run from true positions"
+    },
+    {
+     "order": 14,
+     "sha": "dfa59e787846c5178a711892e33962769a9771ce",
+     "subject": "SIM-08: apply the autonomy bonus only to the four missions the rules name"
+    }
+   ]
+  },
+  {
+   "group": "L02",
+   "features": [
+    "SIM-07",
+    "SIM-11",
+    "SIM-10"
+   ],
+   "commits": [
+    {
+     "order": 5,
+     "sha": "7cd66f8181edc129db1b322f1e34e1497c03eec3",
+     "subject": "SIM-07: add the headless scenario runner"
+    },
+    {
+     "order": 7,
+     "sha": "3cfe83175145b0e94bc448f18980087d89776517",
+     "subject": "SIM-11: define the acceptance gates and add the gate check"
+    },
+    {
+     "order": 8,
+     "sha": "7a5c925af12fbda27dcef4472cf81606d9770a4b",
+     "subject": "G0: PASS 5 of 5 flags-off delivery touchdowns within 0.3 m",
+     "why": "a gate result: with the furthest group reached before it"
+    },
+    {
+     "order": 9,
+     "sha": "4cb75b4fb6325bdf128fd5661014b65cd92f5c8d",
+     "subject": "SIM-10: add the secret scan, the test-coverage guard and the nightly script"
+    }
+   ]
+  },
+  {
+   "group": "L03",
+   "features": [
+    "FND-08",
+    "FND-09",
+    "SETUP-1"
+   ],
+   "commits": [
+    {
+     "order": 10,
+     "sha": "1ab535770210ff6130ba1621c5e186f75b843b0f",
+     "subject": "FND-08: add feature_overrides, flag dependencies and flag profiles"
+    },
+    {
+     "order": 11,
+     "sha": "8d678c8506fcaba9e2e05f04cee8d871af93e71d",
+     "subject": "FND-09: add the safety limits module and a flagged load-time height check"
+    },
+    {
+     "order": 12,
+     "sha": "7128e539c5d09ce07287d2d5160940312d30741c",
+     "subject": "SETUP-1: add the argus_interfaces message package"
+    }
+   ]
+  },
+  {
+   "group": "L04",
+   "features": [
+    "FND-03",
+    "PLT-06"
+   ],
+   "commits": [
+    {
+     "order": 15,
+     "sha": "25bd9001d69f3b14baef924f624f41707d9586e0",
+     "subject": "FND-03: add the stale-data guard, MAVROS time sync config and an opt-in sim clock"
+    },
+    {
+     "order": 16,
+     "sha": "f5b6f8fae1e5408ddfaed92d7a61917f161ca85e",
+     "subject": "PLT-06: load only the MAVROS plugins we use and add the stream keeper"
+    },
+    {
+     "order": 17,
+     "sha": "9f7d171bd49df370dfe92146d97aecc54bfb7b93",
+     "subject": "FND-03: record the sim pass line as met on the direct MAVROS link"
+    },
+    {
+     "order": 22,
+     "sha": "396c133742ad14c3190685a1de7fc5434011d00f",
+     "subject": "PLT-06: re-request rates only after a reboot or a rate drop"
+    }
+   ]
+  },
+  {
+   "group": "L05",
+   "features": [
+    "PLT-03",
+    "FND-01",
+    "FND-02"
+   ],
+   "commits": [
+    {
+     "order": 18,
+     "sha": "387d25c3b264ae9b4960724b39572cbc0a9ed924",
+     "subject": "PLT-03: add the argus_camera package (in progress, review round one open)"
+    },
+    {
+     "order": 21,
+     "sha": "728f43a1d3d85c3a6b5fa046facf7fd0367ef9c1",
+     "subject": "PLT-03: finish the argus_camera driver after two review rounds"
+    },
+    {
+     "order": 24,
+     "sha": "dbdf93a944b724cff256ee0b36ca58393eeab1eb",
+     "subject": "FND-01: stamp frames with their capture time"
+    },
+    {
+     "order": 25,
+     "sha": "e7da77ecbcd374f9a6a6434e192fdf9b0181a0c7",
+     "subject": "FND-02: add the detection contract and put the 2026 detector on it"
+    }
+   ]
+  },
+  {
+   "group": "L06",
+   "features": [
+    "FND-04",
+    "FND-05"
+   ],
+   "commits": [
+    {
+     "order": 19,
+     "sha": "eda57109195677a0ecd5f4d9dc46ec1baef5c727",
+     "subject": "FND-04: add the pose history buffer and its executor feed (not yet reviewed)"
+    },
+    {
+     "order": 23,
+     "sha": "48412db548a81546664baee5c0171cd3bb72b611",
+     "subject": "FND-04: restart the pose history on a clock step and record the feature as done"
+    },
+    {
+     "order": 26,
+     "sha": "c353a4b5fd3047b1a6ff07089a945136bc120be5",
+     "subject": "FND-05: add projection v2 and use it in the tracking missions and the logger"
+    }
+   ]
+  },
+  {
+   "group": "L07",
+   "features": [
+    "FND-06",
+    "FND-07"
+   ],
+   "commits": [
+    {
+     "order": 27,
+     "sha": "6e657ab3cf27e60ecacba953a06ab3780eb2c653",
+     "subject": "FND-06: add the target estimator and run it inside the executor"
+    },
+    {
+     "order": 28,
+     "sha": "2bd7eb19c214ff1711070b15a66c1be4c9eaad64",
+     "subject": "FND-06: let the camera package's guard test know the estimator reads its config"
+    },
+    {
+     "order": 29,
+     "sha": "89f87b5d3f84421dc4c58800cb5abe9778db40ed",
+     "subject": "FND-07: give missions the estimator calls and the descend and release rules"
+    }
+   ]
+  },
+  {
+   "group": "L08",
+   "features": [
+    "SIM-09",
+    "SIM-03",
+    "SIM-06",
+    "SIM-05",
+    "SIM-04"
+   ],
+   "commits": [
+    {
+     "order": 30,
+     "sha": "9fc2bae870075436a77621a38d3e1375043ac653",
+     "subject": "SIM-09: add the replay harness and the frame-age breakdown"
+    },
+    {
+     "order": 31,
+     "sha": "f55eb53aa11a108a447ee67d9fe95eab5d1b7465",
+     "subject": "SIM-03: blow wind on the sim's vehicle and payloads"
+    },
+    {
+     "order": 32,
+     "sha": "504d4ab3797668ecebd525f6632fa8b8bd6f6311",
+     "subject": "SIM-06: hang payloads on detachable joints and release them from the servo outputs"
+    },
+    {
+     "order": 33,
+     "sha": "159fcf9b61fc85ea1294db26f5af73fb721bab6f",
+     "subject": "SIM-05: generate the sim's camera profiles and check its sensors against the truth"
+    },
+    {
+     "order": 34,
+     "sha": "c9fe5ef6104ae14a996406ab88a16d9c5d63e5d1",
+     "subject": "SIM-04: inject GPS faults into the sim's vehicle at scheduled times"
+    },
+    {
+     "order": 35,
+     "sha": "60056ef2b0627a21c9d6676ea7eb55d3fd9165bc",
+     "subject": "G0-W2: PASS 5 of 5 flags-off deliveries within 0.3 m after wave 2",
+     "why": "a gate result: with the furthest group reached before it"
+    }
+   ]
+  },
+  {
+   "group": "L09",
+   "features": [
+    "CEN-11",
+    "CEN-03",
+    "CEN-01",
+    "CEN-02"
+   ],
+   "commits": [
+    {
+     "order": 36,
+     "sha": "2d36a75dea9258c89b511bb6aac79f522a8dabc9",
+     "subject": "CEN-11: generate sim copies of the 2026 live sequences and fly them"
+    },
+    {
+     "order": 37,
+     "sha": "df82141bb6e27aabdb8d5f828c73d5357d8a926c",
+     "subject": "CEN-03: add the height estimator, with its source, behind use_height_estimator"
+    },
+    {
+     "order": 38,
+     "sha": "2c31c7653a1cae6c4c5e6fe61c130e84115c6257",
+     "subject": "CEN-01: centre the payload on the estimator's track behind centre_on_estimator"
+    },
+    {
+     "order": 39,
+     "sha": "18e7d05f66ae394133e71175ecd2c086a147d43a",
+     "subject": "CEN-02: add the retuned centring controller and the offline loop simulator"
+    },
+    {
+     "order": 40,
+     "sha": "75060e5a562a1372747c672de07018a715a860fd",
+     "subject": "G1: PASS four wind holds within 0.20 m (moderate) and 0.30 m (strong)",
+     "why": "a gate result: with the furthest group reached before it"
+    }
+   ]
+  },
+  {
+   "group": "L10",
+   "features": [
+    "CEN-13",
+    "CEN-04",
+    "CEN-05",
+    "CEN-06"
+   ],
+   "commits": [
+    {
+     "order": 41,
+     "sha": "c850dc05973758765151b907dd3e06ebbad37220",
+     "subject": "CEN-13: add the near-field ring fit as a second source of the bullseye"
+    },
+    {
+     "order": 42,
+     "sha": "48434623ae466c2ff1aef6a92e9704f025af25a4",
+     "subject": "CEN-04: release the drop on gates, steering on the estimator to the release height"
+    },
+    {
+     "order": 43,
+     "sha": "2941e9ec3fdad23f7698e7b7a61499a71b2569d7",
+     "subject": "CEN-04: keep the stream keeper quiet while the drop is in FINAL_ALIGN"
+    },
+    {
+     "order": 44,
+     "sha": "2c3cf9953eb005a17bc30d6dcd1a46982787878c",
+     "subject": "CEN-05: set the delivery down on the estimator and release on contact"
+    },
+    {
+     "order": 45,
+     "sha": "390f027bc8006120ce633f673c1595c0e77f135c",
+     "subject": "CEN-06: look for a lost target from the height that shows where it can be"
+    }
+   ]
+  },
+  {
+   "group": "L11",
+   "features": [
+    "CEN-10",
+    "CEN-12"
+   ],
+   "commits": [
+    {
+     "order": 46,
+     "sha": "85ead0f1be9fc8feb48f875a0d3e91a0da7b7d37",
+     "subject": "CEN-10: add the 2027 drop and delivery sequences and their sim copies"
+    },
+    {
+     "order": 47,
+     "sha": "2a53273d872bf16f076e25e56466d4768d6c7dbc",
+     "subject": "G3: FAIL on the impulse rule, which has no limit to be judged against yet",
+     "why": "a gate result: with the furthest group reached before it"
+    },
+    {
+     "order": 48,
+     "sha": "913002bf0710996d7b76da7e31eb614bd3a32bc2",
+     "subject": "CEN-12: add the A/B harness and fly the drop and delivery plans"
+    }
+   ]
+  },
+  {
+   "group": "L12",
+   "features": [
+    "LOC-1",
+    "LOC-2",
+    "LOC-3"
+   ],
+   "commits": [
+    {
+     "order": 49,
+     "sha": "4962dfe979b4cdef1d315b4f855380b4d2dfe954",
+     "subject": "LOC-1: add the survey height rule and its guard"
+    },
+    {
+     "order": 50,
+     "sha": "788ff13ca46d2148d2218d8cf8089a3d0d64a194",
+     "subject": "LOC-2: add the survey's coverage planner"
+    },
+    {
+     "order": 51,
+     "sha": "f915acdff71a32b5781c51a731dd1b24c8bfbfe7",
+     "subject": "G2: FAIL in strong wind, where the sim cannot carry or aim the package",
+     "why": "a gate result: with the furthest group reached before it"
+    },
+    {
+     "order": 52,
+     "sha": "8fb0023b1098f63a9000a02e71ba478d662ed832",
+     "subject": "SIM-05: carry the sim's large camera frames on a larger shared-memory segment",
+     "why": "its subject says SIM-05; it lands with L12"
+    },
+    {
+     "order": 53,
+     "sha": "e8b4d471bafd44021b8170dcfe1769b8fed80cca",
+     "subject": "LOC-1: keep a rangefinder recovery from the barometer, and settle gaps in the height"
+    },
+    {
+     "order": 54,
+     "sha": "c8bbddd95611c406cab3537b4ac50f50d4360743",
+     "subject": "LOC-3: add the search_pattern survey mission"
+    },
+    {
+     "order": 55,
+     "sha": "0a60a2e013769a9a99f2dac6c9ae73deef4a92b9",
+     "subject": "SIM-05: give the large-frames DDS profile to the camera bridge alone",
+     "why": "its subject says SIM-05; it lands with L12"
+    }
+   ]
+  },
+  {
+   "group": "L13",
+   "features": [
+    "LOC-5",
+    "LOC-7",
+    "LOC-9",
+    "LOC-11"
+   ],
+   "commits": [
+    {
+     "order": 56,
+     "sha": "538d733d0ea5d705995e30fc07c0d16674c9e017",
+     "subject": "LOC-5: add the argus_localisation package and its node"
+    },
+    {
+     "order": 57,
+     "sha": "b4d99fbb52e5ea9dcafbb45a30f73f75749dafb0",
+     "subject": "LOC-7: add the marker tracker"
+    },
+    {
+     "order": 58,
+     "sha": "a1d0a524139f446c780bf728e41fd04ad7004313",
+     "subject": "LOC-9: report a marker's position as the weighted median of its sightings"
+    },
+    {
+     "order": 59,
+     "sha": "d0e3997b30b1a89eab8459bb7ebe285855385925",
+     "subject": "LOC-11: add the survey's frame logging policy"
+    }
+   ]
+  },
+  {
+   "group": "L14",
+   "features": [
+    "LOC-6",
+    "LOC-8",
+    "LOC-10"
+   ],
+   "commits": [
+    {
+     "order": 60,
+     "sha": "d0fbed17266a27f5979cebe1f4b4ec937edf5923",
+     "subject": "LOC-6: add the digit reader"
+    },
+    {
+     "order": 61,
+     "sha": "047878ef74a3c862c6fb6c26b0cab1b3ce50d9d9",
+     "subject": "LOC-8: give a track its digit by the weighted vote of its readings"
+    },
+    {
+     "order": 62,
+     "sha": "9fe1bb559cc7f1f4cd21933eb96b2f4ce3f8d5e7",
+     "subject": "LOC-10: write the judges' list during the survey"
+    },
+    {
+     "order": 63,
+     "sha": "c8ebe903fb2e461c402ed28d6c04db59ee69f934",
+     "subject": "LOC-10: give gate G4 its field and its flights"
+    },
+    {
+     "order": 64,
+     "sha": "7601ee70f22c1a0578e9864090a9c6eab77f0c8a",
+     "subject": "LOC-5: have the oracle detector box a turned marker whole",
+     "why": "its subject says LOC-5; it lands with L14"
+    },
+    {
+     "order": 65,
+     "sha": "da98c47ea85eb888b1b456822a74793d4894b1cd",
+     "subject": "LOC-6: give a 6 and a 9 the same chance in every reading of a marker with no cue"
+    },
+    {
+     "order": 66,
+     "sha": "84a610c3f7ff07712b61578d2192bb613516c7c1",
+     "subject": "G4: FAIL 24 of 30 markers listed, the 6 and the 9 of each flight unread",
+     "why": "a gate result: with the furthest group reached before it"
+    }
+   ]
+  },
+  {
+   "group": "L15",
+   "features": [
+    "REC-8",
+    "REC-9"
+   ],
+   "commits": [
+    {
+     "order": 67,
+     "sha": "27967feecb33cfd4365dc06096be57e461ae8f4a",
+     "subject": "REC-8: add the recovery vehicle, its hook, and a check flight that carries the bucket"
+    },
+    {
+     "order": 68,
+     "sha": "c1693305fe94f075b79a77ab34843ece7a24a415",
+     "subject": "REC-9: add the flight controller's recovery profile and its checker"
+    }
+   ]
+  },
+  {
+   "group": "L16",
+   "features": [
+    "REC-1",
+    "REC-3",
+    "REC-4"
+   ],
+   "commits": [
+    {
+     "order": 69,
+     "sha": "dac2767e871831f13bddfebb56f5219c78f5f50b",
+     "subject": "REC-1: add the green X and bucket detector and its node"
+    },
+    {
+     "order": 70,
+     "sha": "b23d67a3f5710c808ee7a31b2cc4b26b05bea13a",
+     "subject": "REC-3: add the cone descent's rule"
+    },
+    {
+     "order": 71,
+     "sha": "058de061bb2d3a677824acb482eb17ec0d38eeea",
+     "subject": "REC-4: add the engage, attach check, swing shaping and release guard"
+    }
+   ]
+  },
+  {
+   "group": "L17",
+   "features": [
+    "REC-7",
+    "REC-2"
+   ],
+   "commits": [
+    {
+     "order": 72,
+     "sha": "fcc1894bebc54c9f6b8637747428ec0ed906bcc8",
+     "subject": "REC-7: add the return and set-down rules and the recovery abort mode"
+    },
+    {
+     "order": 73,
+     "sha": "ea034c6f0a0378c040474b1ec66ecc65efe3c0dd",
+     "subject": "REC-2: add the recovery flight's states and the package_recovery mission"
+    },
+    {
+     "order": 74,
+     "sha": "8c3d7f0e2d5f0da73492274afc3b213c2d520ef2",
+     "subject": "REC-2: fly the recovery mission in the sim and fix what its reviews found"
+    },
+    {
+     "order": 75,
+     "sha": "77dff650baae7852b29838461ca3f830c9cd0b5f",
+     "subject": "REC-2: give gate G5 its flights and the recovery judge its safe-ending detail"
+    },
+    {
+     "order": 76,
+     "sha": "e0d8a49bf68d599d07f45c439ee0f1cae49e53a7",
+     "subject": "REC-2: put gate G5's GPS glitch in the descent onto the handle"
+    },
+    {
+     "order": 77,
+     "sha": "e28f1c1471a8dd3a96598f8a6b44e26c805aa096",
+     "subject": "G5: PASS ten of ten recoveries on the oracle stand-in, with a coordinate error and a glitch in the descent",
+     "why": "a gate result: with the furthest group reached before it"
+    },
+    {
+     "order": 86,
+     "sha": "5f2b4b8f824398b92348b25bf308507510b3a3f7",
+     "subject": "REC-2: abort a failed recovery by RTL until the gripper closes, by LAND after"
+    }
+   ]
+  },
+  {
+   "group": "L18",
+   "features": [
+    "PLT-13"
+   ],
+   "commits": [
+    {
+     "order": 78,
+     "sha": "e3169798aba731037c0de71737628ffecb1e2a35",
+     "subject": "PLT-13: add the GPS missions' timeout and hold, AUTO upload, route optimiser and flying start"
+    },
+    {
+     "order": 79,
+     "sha": "0b8362727a9d0a3db60e6e115117f7ccca6fcc0d",
+     "subject": "PLT-13: fly the GPS missions' 2027 behaviours in the sim and fix what the flights and reviews found"
+    },
+    {
+     "order": 80,
+     "sha": "4d623003e047f6f898556a4cf727689de1382f55",
+     "subject": "PLT-13: give gate G6 its flights"
+    },
+    {
+     "order": 81,
+     "sha": "514b2e02e0be525f7bdba7e2cf884666830a7255",
+     "subject": "G6: PASS twelve of twelve GPS flights, 84 of 84 waypoints within tolerance",
+     "why": "a gate result: with the furthest group reached before it"
+    },
+    {
+     "order": 82,
+     "sha": "909d0f33c51a40fd172c0dfa9cb3812499a00d49",
+     "subject": "G0-W3: PASS five of five flags-off deliveries within 0.06 m",
+     "why": "a gate result: with the furthest group reached before it"
+    }
+   ]
+  },
+  {
+   "group": "L19",
+   "features": [
+    "PLT-01",
+    "PLT-02",
+    "PLT-05"
+   ],
+   "commits": [
+    {
+     "order": 83,
+     "sha": "b2cad2705c3f913f282dc478f2580c351d54b4d1",
+     "subject": "PLT-01: add the Jetson bring-up script and its checklist"
+    },
+    {
+     "order": 84,
+     "sha": "f5ecdf9834a5227e171074909555885e282bd8da",
+     "subject": "PLT-02: add the boot services and the shared clock"
+    },
+    {
+     "order": 85,
+     "sha": "8c8c79293ca8a05ad8556068cc75593c7e23ec9b",
+     "subject": "PLT-05: add the latency probe: LED camera offset, capture to command, actuation delay"
+    }
+   ]
+  },
+  {
+   "group": "L20",
+   "features": [
+    "PLT-08",
+    "PLT-09",
+    "PLT-10"
+   ],
+   "commits": [
+    {
+     "order": 87,
+     "sha": "ffa33ebf656adb943748eb4caa88bbb52c416a0c",
+     "subject": "PLT-08: add the flight controller's 2027 baseline and its checks"
+    },
+    {
+     "order": 88,
+     "sha": "c54f255117b45fa60902d099b2ce777aec6ac4cb",
+     "subject": "PLT-09: add the takeover latch, the actuation lock and the Lua watchdog"
+    },
+    {
+     "order": 89,
+     "sha": "6af5cc804b9fee1f479d92e42503c81f45bcc58e",
+     "subject": "PLT-10: add the preflight go/no-go command and its sim check"
+    }
+   ]
+  },
+  {
+   "group": "L21",
+   "features": [
+    "PLT-07",
+    "PLT-12"
+   ],
+   "commits": [
+    {
+     "order": 90,
+     "sha": "f6ed068379b01052a2f2e4896c0be581521afc34",
+     "subject": "PLT-07: add the bringup launch and the go command"
+    },
+    {
+     "order": 91,
+     "sha": "086da70fabee28f4d9a49b42233ded3495296d28",
+     "subject": "PLT-07: keep the camera package's name out of the bringup's comments"
+    },
+    {
+     "order": 92,
+     "sha": "067461324f57bd0654e8588fb76317a98667a804",
+     "subject": "PLT-12: add the attempt bundle, the dataflash pull and go --record"
+    }
+   ]
+  },
+  {
+   "group": "L22",
+   "features": [
+    "OPS-01",
+    "OPS-02",
+    "OPS-03"
+   ],
+   "commits": [
+    {
+     "order": 93,
+     "sha": "0bdf6159efbf661d23805f78eb357034701395a3",
+     "subject": "OPS-01: add the field setup tool"
+    },
+    {
+     "order": 94,
+     "sha": "f7ef2763968a9bca1fbb9eaf944ae98c6b48957d",
+     "subject": "OPS-02: add the geofence demonstration and the readiness kit"
+    },
+    {
+     "order": 95,
+     "sha": "4e4505d39c6e129489f2890ced4817f5c164cbc9",
+     "subject": "OPS-03: add the post-flight report and the autonomy audit"
+    }
+   ]
+  },
+  {
+   "group": "L23",
+   "features": [
+    "OPS-04",
+    "OPS-06",
+    "OPS-09"
+   ],
+   "commits": [
+    {
+     "order": 96,
+     "sha": "45c374c7b3be3d5dfd71f55329865ca9eb523ec6",
+     "subject": "OPS-04: add the scoring model and slot planner"
+    },
+    {
+     "order": 97,
+     "sha": "8eafda9dddfd5642e289019907a174faa4a5c742",
+     "subject": "OPS-06: add the freeze check and the 2026 fallback workspace"
+    },
+    {
+     "order": 98,
+     "sha": "c2d1a294f9139b534f75d6a19809f5ca6e657df8",
+     "subject": "OPS-09: add the SOP, emergency procedures and checklists, generated"
+    },
+    {
+     "order": 99,
+     "sha": "d5f9ac69f232767d8865d1987cb9fc641a9f2d05",
+     "subject": "G0-W4: PASS five flags-off deliveries within 0.08 m of the target",
+     "why": "a gate result: with the furthest group reached before it"
+    }
+   ]
+  },
+  {
+   "group": "CEN-14",
+   "features": [
+    "CEN-14"
+   ],
+   "commits": [
+    {
+     "order": 100,
+     "sha": "f8d6f8f16e3dcb80ce630ac43150392fa4d0d1a8",
+     "subject": "CEN-14: confirm a release from the flight controller's log"
+    }
+   ]
+  },
+  {
+   "group": "LOC-4",
+   "features": [
+    "LOC-4"
+   ],
+   "commits": [
+    {
+     "order": 101,
+     "sha": "f17f8accccc773ccf3355d075394ef9ca26858cf",
+     "subject": "LOC-4: re-visit uncertain markers after the survey's tracks"
+    }
+   ]
+  },
+  {
+   "group": "REC-5",
+   "features": [
+    "REC-5"
+   ],
+   "commits": [
+    {
+     "order": 102,
+     "sha": "92b020310567d5d0f6d5d2694e2189eb2a5a5bae",
+     "subject": "REC-5: add flow odometry and the detector's near field"
+    }
+   ]
+  },
+  {
+   "group": "REC-6",
+   "features": [
+    "REC-6"
+   ],
+   "commits": [
+    {
+     "order": 103,
+     "sha": "404ee41618b575cc5ebc979087b4e59f3cd588f2",
+     "subject": "REC-6: add the GPS health monitor and the guarded source-set switch"
+    },
+    {
+     "order": 104,
+     "sha": "82dd425741795a6e0c394db0dee2f31aeb0340d4",
+     "subject": "REC-6: correct what the sim showed of the estimate after a GPS step"
+    }
+   ]
+  },
+  {
+   "group": "REC-7b",
+   "features": [
+    "REC-7b"
+   ],
+   "commits": [
+    {
+     "order": 105,
+     "sha": "589f7965a7e8c6e7c7bc877d15d9eb24031da6d8",
+     "subject": "REC-7b: add visual homing by a home marker and by the takeoff climb's keyframes"
+    }
+   ]
+  },
+  {
+   "group": "LOC-12",
+   "features": [
+    "LOC-12"
+   ],
+   "commits": [
+    {
+     "order": 106,
+     "sha": "979ec171fe4a6ffbb5990fc8a415a7e17bd7bf9e",
+     "subject": "LOC-12: add the post-landing second pass over the logged frames"
+    },
+    {
+     "order": 107,
+     "sha": "2e55877f75dd64211de19e082681e084989a710f",
+     "subject": "LOC-12: register the second pass tool's test in the check"
+    }
+   ]
+  },
+  {
+   "group": "PLT-11",
+   "features": [
+    "PLT-11"
+   ],
+   "commits": [
+    {
+     "order": 108,
+     "sha": "12f46015a5bd5f066b8e76af8173947aaa8b8079",
+     "subject": "PLT-11: add the health monitor and its status texts to the ground station"
+    }
+   ]
+  },
+  {
+   "group": "PLT-14",
+   "features": [
+    "PLT-14"
+   ],
+   "commits": [
+    {
+     "order": 109,
+     "sha": "f92e52a54f9e759779514ab9674af7bb9cb87dc3",
+     "subject": "PLT-14: add the ground station's tools"
+    }
+   ]
+  },
+  {
+   "group": "OPS-05",
+   "features": [
+    "OPS-05"
+   ],
+   "commits": [
+    {
+     "order": 110,
+     "sha": "f2f8114ffb8432ea609b83a26bbb2b0f24239277",
+     "subject": "OPS-05: add the slot clock and show it in the GO launcher"
+    }
+   ]
+  },
+  {
+   "group": "OPS-07",
+   "features": [
+    "OPS-07"
+   ],
+   "commits": [
+    {
+     "order": 111,
+     "sha": "568fdd35662508143d129a50326d594ceab98f1f",
+     "subject": "OPS-07: add the impulse rig's analysis, build and procedure"
+    }
+   ]
+  },
+  {
+   "group": "CEN-07",
+   "features": [
+    "CEN-07"
+   ],
+   "commits": [
+    {
+     "order": 112,
+     "sha": "ad5d09a95aec7dfe20713bcd31d2de4305cfa644",
+     "subject": "CEN-07: add wind compensation to the retuned centring controller"
+    }
+   ]
+  },
+  {
+   "group": "CEN-08",
+   "features": [
+    "CEN-08"
+   ],
+   "commits": [
+    {
+     "order": 113,
+     "sha": "545a4f42a4b813d3d58fea864fa76e4a5dd990f9",
+     "subject": "CEN-08: add the release offset model to the gated drop"
+    }
+   ]
+  },
+  {
+   "group": "CEN-09",
+   "features": [
+    "CEN-09"
+   ],
+   "commits": [
+    {
+     "order": 114,
+     "sha": "e6112c7a32200b8a8b76aad24aa99803dbea6b15",
+     "subject": "CEN-09: add the bridge from the estimator to ArduPilot's precision loiter"
+    }
+   ]
+  },
+  {
+   "group": "SIM-12",
+   "features": [
+    "SIM-12"
+   ],
+   "commits": [
+    {
+     "order": 115,
+     "sha": "5748ee56c2351537082a5d49728a1c8c6fa1589e",
+     "subject": "SIM-12: add the splat twin's compositing and replay"
+    },
+    {
+     "order": 116,
+     "sha": "c958bf69a5cd2c5288921727c039ca5b90d0e67f",
+     "subject": "G2: FAIL strong-wind drops land 0.80 to 1.07 m from the target",
+     "why": "a gate result: with the furthest group reached before it"
+    },
+    {
+     "order": 117,
+     "sha": "9f1da50e897a036a7ed1d9d0857ca8bbeb31cbb8",
+     "subject": "G0: PASS five flags-off deliveries within 0.04 m after wave 5",
+     "why": "a gate result: with the furthest group reached before it"
+    }
+   ]
+  },
+  {
+   "group": "POST",
+   "features": [
+    "LOC-6",
+    "PLT-08",
+    "PLT-10",
+    "FND-05",
+    "CEN-03",
+    "REC-5",
+    "REC-7",
+    "OPS-04"
+   ],
+   "why": "the cleanup after the build: these commits change files from many groups, so they land after every group of the ledger",
+   "commits": [
+    {
+     "order": 118,
+     "sha": "69918b5cec3641cf88b3c952015019d2b6751f62",
+     "subject": "LOC-6: stop the timed tests racing the wall clock"
+    },
+    {
+     "order": 119,
+     "sha": "5ea3fc69a24ab7b79ec1f2b180a4fce691164a0c",
+     "subject": "PLT-08: set the drop's sprayer in the flight controller baseline"
+    },
+    {
+     "order": 120,
+     "sha": "8b78576e8aee2863c99fd7e26cb0bc67781413ce",
+     "subject": "PLT-10: refuse a sequence whose actuator is off in the flight controller"
+    },
+    {
+     "order": 121,
+     "sha": "c3adf6cae436ebec2fa25c746f98364fc7028f9f",
+     "subject": "PLT-08: give the rangefinder its outdoor range and a port, load in two passes"
+    },
+    {
+     "order": 122,
+     "sha": "0828f5c61c88470205b9c2516c19ade9645d622f",
+     "subject": "FND-05: keep 2027 imports out of the 2026 missions and executor with flags off"
+    },
+    {
+     "order": 123,
+     "sha": "5b37e83572b07f44b7db1d6fd74d7a3eae92ea40",
+     "subject": "G0: PASS five flags-off deliveries within 0.08 m after the fallback change"
+    },
+    {
+     "order": 124,
+     "sha": "ee91ed87394478aff54e9e20d29c1fb159002e8e",
+     "subject": "CEN-03: hold the height check to the truth over a reading's 50 ms"
+    },
+    {
+     "order": 125,
+     "sha": "0348eed97d74ba79f833d6d1ffca23aecf31415b",
+     "subject": "REC-5: record why OPTICAL_FLOW stays off, and correct the GPS step note"
+    },
+    {
+     "order": 126,
+     "sha": "53e1112d99a2acd772288ab514931039dc745cf0",
+     "subject": "REC-7: bring the spec in line with the recovery abort as built"
+    },
+    {
+     "order": 127,
+     "sha": "e9082ea91e94ab490b4a86b6b6c19af5e20b886a",
+     "subject": "G2: FAIL strong-wind drops land 0.52 to 1.11 m from the target"
+    },
+    {
+     "order": 128,
+     "sha": "29be6914832eb33b87e27166596f5ac6af211c6f",
+     "subject": "OPS-04: give every mission its own turn in the scoring model"
+    }
+   ]
+  }
+ ],
+ "nowhere": [
+  {
+   "order": 13,
+   "sha": "8841fedf4396d9e632a70f3ce5cb00706eeef6a5",
+   "subject": "Merge remote-tracking branch 'origin/main' into platform/build-2027",
+   "why": "a merge commit"
+  },
+  {
+   "order": 20,
+   "sha": "183492c811f636c6274d949dd59f05f017a2c7ba",
+   "subject": "Resume wave 1: remove the pause line",
+   "why": "a line in the build log taken out again: nothing to land"
+  }
+ ]
+}
