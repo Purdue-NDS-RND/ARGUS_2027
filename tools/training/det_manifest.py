@@ -104,6 +104,11 @@ def problems_with_files(manifest: Dict[str, Any], frames: Any, split: str = "") 
     return found
 
 
+def data_file(manifest: Dict[str, Any]) -> Dict[str, Any]:
+    """What a training folder's data.yaml says: where Ultralytics finds each split, and the classes."""
+    return {**{split: f"images/{split}" for split in SPLITS}, "names": dict(manifest["classes"])}
+
+
 def label_files_sha256(folder: Any) -> str:
     """One hash over every label file of a training folder, names and contents."""
     digest = hashlib.sha256()
@@ -114,8 +119,14 @@ def label_files_sha256(folder: Any) -> str:
 
 
 def problems_with_folder(manifest: Dict[str, Any], folder: Any) -> List[str]:
-    """What in a training folder is not what the manifest's build made: its labels, or the number of its pictures."""
+    """What in a training folder is not what the manifest's build made: its data.yaml, its labels, or the number of its pictures."""
     found = []
+    try:
+        listed = yaml.safe_load((Path(folder) / "data.yaml").read_text(encoding="utf-8"))
+    except (OSError, ValueError, yaml.YAMLError):
+        listed = None
+    if listed != data_file(manifest):
+        found.append("its data.yaml is not the one the build wrote: another could train on the held-out days")
     if label_files_sha256(folder) != manifest["label_files_sha256"]:
         found.append("its labels are not the ones the manifest was written for")
     for split in SPLITS:

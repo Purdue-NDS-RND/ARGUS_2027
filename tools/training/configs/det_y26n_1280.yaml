@@ -1,0 +1,30 @@
+# The detector's training run (DAT-03). tools/training/train.py reads it and refuses a key it does not know.
+# det_y26n_1280.yaml and det_y26s_1280.yaml differ in name and weights only, so that the two models are compared on nothing else.
+name: det_y26n_1280
+weights: yolo26n.pt          # the COCO-trained start; Ultralytics fetches it into <runs>/weights the first time
+ultralytics: 8.4.12          # pinned: another version is refused
+manifest: det-2027.1         # tools/training/manifests/<this>.yaml; the dataset folder must be the one it was written for
+train:
+  imgsz: 1280
+  epochs: 250
+  patience: 50
+  batch: 16
+  seed: 0
+  deterministic: true
+  degrees: 180.0             # the camera looks straight down: a target can be turned any way
+  fliplr: 0.5                # both flips: the detector finds markers, it does not read them (the digit reader never flips)
+  flipud: 0.5
+  scale: 0.5                 # covers the range of sizes between 25 and 40 ft
+  optimizer: auto            # ablated below
+  mosaic: 1.0                # ablated below
+export:
+  format: onnx
+  imgsz: [736, 1280]         # height, width: the engine's static input
+  half: false                # the ONNX file stays FP32; the engine built from it is FP16
+  dynamic: false
+  batch: 1
+ablations:                   # train.py --ablation <name>: the run above with these settings changed
+  optimizer_sgd: {optimizer: SGD}
+  optimizer_adamw: {optimizer: AdamW}
+  mosaic_off: {mosaic: 0.0}
+  mosaic_half: {mosaic: 0.5}

@@ -59,3 +59,30 @@ python3 tools/training/convert_roboflow.py --workspace W --project P --version N
 - The 2026 labels hold markers only, so `det-2027.1` trains `marker` alone.
 
 **Keys.** In Colab, a secret named `ROBOFLOW_API_KEY` is read only when a cell calls `convert_roboflow.main([...])` itself. A `!python3` line needs it in the environment: `os.environ["ROBOFLOW_API_KEY"] = userdata.get("ROBOFLOW_API_KEY")` in a cell before it. Everything Roboflow says is printed with its keys taken out (`redact.py`): an address loses its whole query, so `?key=` and `?api_key=` go whatever they are called. The 2026 notebook is not in this repo. `clean_notebook.py` makes a copy without keys, addresses, outputs or account data; read the copy before anyone commits it. A key that was in a shared notebook must be revoked, whatever happens to the notebook.
+
+## Training, export and the engine (DAT-03)
+
+Three steps on two machines. Each reads the record the one before it left (`meta.json` in the run's folder), and refuses files whose sha256 is not the record's.
+
+```bash
+# where the GPU is (Colab or a desktop), with ultralytics==8.4.12:
+python3 tools/training/train.py  --config tools/training/configs/det_y26n_1280.yaml --data <training folder> --runs <Drive folder> --smoke   # then without --smoke
+python3 tools/training/export.py --run <Drive folder>/<run id>                        # ONNX at 736 x 1280
+# on the Jetson:
+tools/training/build_engine.sh   --run <run's folder> --out <engines' folder>         # FP16 engine and its record, <run id>.engine.json
+python3 tools/training/parity.py --run <run's folder> --engine <run id>.engine --data <training folder> --out parity.json
+```
+
+- `train.py` runs only from a committed tree, with the pinned Ultralytics, on the folder the manifest was written for. A whole run needs a GPU; `--smoke` does not, and its model cannot be registered.
+- `det_y26s_1280.yaml` is the same run with the larger model. `--ablation optimizer_sgd|optimizer_adamw|mosaic_off|mosaic_half` changes that one setting.
+- `parity.py` puts 300 validation pictures through the weights and the engine. The engine may lose 0.01 of mAP50.
+- An engine runs only on the TensorRT it was built with, so each Jetson image needs its own.
+
+In Colab no notebook is kept in the repo; these lines are enough (`<commit>` is a pushed commit, and it is what the run's record names):
+
+```python
+from google.colab import drive; drive.mount("/content/drive")
+!git clone https://github.com/Purdue-NDS-RND/ARGUS_2027.git /content/argus && git -C /content/argus checkout <commit>
+!pip install ultralytics==8.4.12
+!cd /content/argus && python3 tools/training/train.py --config tools/training/configs/det_y26n_1280.yaml --data /content/data --runs "/content/drive/<shared drive>/training/runs"
+```
