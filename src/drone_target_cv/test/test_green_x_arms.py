@@ -201,6 +201,20 @@ def test_a_wrong_memory_of_the_arms_width_is_put_right_by_the_next_pictures_of_a
     assert found.x.span_px == pytest.approx(ARM_SPAN_M * SIM_FOCAL_PX / 9.0, rel=0.15)
 
 
+@pytest.mark.parametrize("mat_m", [0.1, 0.2, 0.3])
+def test_a_wide_memory_is_outvoted_on_a_narrow_mat_from_every_height_that_shows_the_whole_x(mat_m):
+    """The review's second round: nearer, a wide arms' search may still fit the narrow X, and that must not stop the memory being put right."""
+    # (The arms on the picture's diagonals: the whole X is in the sim camera's picture from about 5.5 m up.)
+    for height_m, offset in ((12.0, (15.0, -10.0)), (10.0, (15.0, -10.0)), (8.0, (15.0, -10.0)), (7.0, (0.0, 0.0)), (6.5, (-30.0, 10.0)), (6.0, (20.0, 5.0)), (5.8, (0.0, 0.0))):
+        detector = gx.Detector()
+        for _ in range(gx.RULER_FRAMES):
+            detector.ruler.update(gx.Result(gx.XDetection(0.0, 0.0, 0.0, 100.0, 5.0, 0.9, {}, 0.5, True)))
+        for _ in range(gx.RULER_FRAMES // 2 + 1):
+            found = detector.detect(sim_mat(mat_m, height_m, offset=offset, rotation_deg=0.0)[0])
+            assert found.x is not None and found.x.whole, (height_m, offset)
+        assert detector.ruler.arm_width_m == pytest.approx(mat_m, rel=0.2), (height_m, offset)
+
+
 @pytest.mark.parametrize("arm_m", ARMS_M)
 def test_down_a_descent_the_bucket_is_found_at_every_height_whatever_the_arms_width(arm_m):
     """A flight comes to the mat from above and goes down on the bucket: the sim's camera, 15 m to 0.9 m."""
@@ -271,6 +285,14 @@ def test_with_narrow_arms_remembered_what_is_not_the_mat_is_still_nothing(arm_m)
     cv2.rectangle(sheet, (40, 20), (600, 340), (240, 240, 240), -1)
     cv2.circle(sheet, (320, 180), 26, ORANGE, -1)
     assert gx.detect(sheet, arm_width_m=arm_m).bucket is None
+    # A coloured thing on grey ground beside the mat (tarmac, gravel), the picture still mostly mat: the mat's white
+    # in shade counts as mat round a bucket, dark grey ground does not. (The flight-safety review's second round.)
+    for height_m in (1.5, 2.5):
+        beside, truth = sim_mat(arm_m, height_m, bucket=False, offset=(-150.0, 0.0))
+        beside[:, 470:] = (85, 85, 85)
+        cv2.circle(beside, (540, 180), int(round(0.1 * SIM_FOCAL_PX / height_m)), ORANGE, -1)
+        found = gx.detect(beside, arm_width_m=arm_m).bucket
+        assert found is None or abs(found.cx - 540) > 30.0, height_m
     # A shadow or a hook's rod over a narrow crossing is not a bucket.
     image, truth = sim_mat(arm_m, 6.0, bucket=False)
     cx, cy = (int(round(value)) for value in truth["center_px"])
