@@ -32,6 +32,9 @@ from .set_down import attach_throttle
 from .recovery_flight import attach_home_height
 from .gps_route import attach_mission_upload
 from .survey_search import attach_localisation_control
+from .revisit import attach_tracks
+from .gps_health import attach_gps_health
+from .precision_loiter import attach_precision_loiter
 from .time_guard import attach_time_health
 from .takeover import attach_takeover, takeover_tick
 from .actuation_lock import attach_actuation_lock, lock_violations
@@ -157,6 +160,16 @@ class MissionExecutorNode(Node):
         self._localisation_control_client = attach_localisation_control(
             self, [mission.spec for mission in self._sequence]
         )
+        # None unless a mission has the survey_revisit flag on: then the
+        # tracker's tracks, for the survey's re-visit round (LOC-4).
+        self._marker_tracks = attach_tracks(
+            self, [mission.spec for mission in self._sequence]
+        )
+        # None unless a mission has the ekf_source_switching flag on: then the
+        # GPS health monitor, fed by its own subscriptions (REC-6).
+        self._gps_health = attach_gps_health(
+            self, [mission.spec for mission in self._sequence]
+        )
         # None unless a mission has the use_target_estimator flag on: then the
         # target estimator (FND-06), fed by its own subscriptions and timer.
         self._target_estimator = attach_target_estimator(
@@ -164,6 +177,15 @@ class MissionExecutorNode(Node):
             [mission.spec for mission in self._sequence],
             self._pose_buffer,
             self._ground_height,
+        )
+        # None unless a mission has the precision_loiter_bridge flag on: then
+        # the estimator's bullseye track goes to MAVROS's landing_target plugin
+        # for ArduPilot's own precision loiter (CEN-09: a benchmark).
+        self._precision_loiter = attach_precision_loiter(
+            self,
+            [mission.spec for mission in self._sequence],
+            self._target_estimator,
+            self._pose_buffer,
         )
         # None unless a mission has the time_health_guard flag on: then the
         # stale-data guard's monitor, fed by its own subscriptions.

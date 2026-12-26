@@ -62,6 +62,7 @@ loc_node:  # The sim's oracle detector as the bucket's detector: a stand-in, sim
       template_digit_classifier: false  # The digit reader's stand-in classifier for the sim's marker model; not a trained model. Needs digit_reader, sim time and sim_only.
       digit_vote: false            # A track's digit is the weighted vote of its readings, one digit to one track (digit_vote.py, LOC-8). Needs marker_tracker and digit_reader.
       judges_list: false           # Write the judges' list (ID,Latitude,Longitude), a KML and a map in judges_list_dir as the tracks change (judges_list.py, LOC-10). Needs marker_tracker.
+      post_landing_pass: false     # Keep the survey's poses, ranges and final tracks beside its logged frames, for tools/second_pass.py after landing (second_pass.py, LOC-12). Needs survey_frame_log and marker_tracker; off until the organisers rule on processing after landing.
 
 recovery_cv:  # The green X and bucket detector (REC-1). Only started by a launch given recovery_cv:=true.
   ros__parameters:
@@ -70,3 +71,19 @@ recovery_cv:  # The green X and bucket detector (REC-1). Only started by a launc
     image_topic: "camera/image"      # the sim's camera, as ros_gz_bridge publishes it
     features:
       recovery_cv: false             # Look for the recovery mat's green X and the bucket in each frame and report them on the detection contract (green_x.py, REC-1).
+      marker_homing: false           # Look for the home marker (an AprilTag 36h11 of id home_marker_id) and report it as home_marker (home_marker.py, REC-7b). Needs recovery_cv.
+      keyframe_homing: false         # Keep pictures of the takeoff climb and find the takeoff point in the frames of the way back, as takeoff_point (keyframe_homing.py, REC-7b). Needs recovery_cv.
+    home_marker_id: 0                # the home marker's id in its family
+    pose_topic: "/mavros/local_position/pose"  # the vehicle's pose, for keyframe homing
+    extended_state_topic: "/mavros/extended_state"  # on the ground or not, for keyframe homing's takeoff point
+
+flow_odometry:  # Optical-flow odometry (REC-5). Only started by a launch given flow_odometry:=true.
+  ros__parameters:
+    camera_mode: "sim_flow_recovery"             # the recovery vehicle's flow camera in the sim: 320 x 200 at 20 Hz (argus_camera modes.yaml)
+    airframe: "sim_iris_recovery"                # the airframe whose flow camera mount is used (argus_camera robot.yaml)
+    image_topic: "/argus/camera/flow/image_raw"  # as the sim's bridge publishes it
+    frames_apart: 4                              # up to four frames between the two pictures (200 ms at the sim's 20 Hz); fewer when the picture moves too far in that time
+    corners_below_m: 100.0                       # the recovery vehicle's hook hangs in the middle of the picture at every height: always the corner patches
+    send_optical_flow: false                     # true: every sample also goes to the flight controller as OPTICAL_FLOW. Off until the message's units are checked (REC-5's notes).
+    features:
+      flow_odometry: false                       # Measure the vehicle's velocity over the ground from the flow camera's frames (flow_odometry.py).

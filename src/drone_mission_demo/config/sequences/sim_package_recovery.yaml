@@ -18,11 +18,11 @@ mission_sequence:
     package_recovery: false                         # Fly the recovery mission (recovery_flight.py). Needs use_target_estimator and use_height_estimator.
     swing_shaping: false                            # Walk the way back over whole pendulum periods, up to carry_speed_mps (recovery_grip.py). Needs package_recovery.
     recovery_gps_untrusted: false                   # Never command a global setpoint; the pickup must then be given as local. Needs package_recovery.
+    ekf_source_switching: false                     # Ask the GPS health monitor every tick; on UNTRUSTED fly as without GPS, and ask the flight controller for source set 2 only while optical flow is being sent to it (gps_health.py). Needs package_recovery.
     recovery_telemetry: false                       # Not built: the mission refuses to start with it on.
-    ekf_source_switching: false                     # Not built (REC-6): refused when on.
     visual_attach_check: false                      # Not built (the hook camera's view of the bucket): refused when on.
-    marker_homing: false                            # Not built (REC-7b): refused when on.
-    keyframe_homing: false                          # Not built (REC-7b): refused when on.
+    marker_homing: false                            # Set the bucket down on the home marker's track (home_marker) in the last metres home. Needs package_recovery, and recovery_cv's features.marker_homing.
+    keyframe_homing: false                          # The same from the takeoff climb's keyframes. Needs package_recovery, and recovery_cv's features.keyframe_homing.
   missions:
     - type: takeoff                                # Mission type registered in the mission framework.
       name: takeoff                                # Human-readable mission instance name for logs.

@@ -61,7 +61,7 @@ RUNS_DIR = SIM_DIR / ".state" / "runs"
 FALLBACK_LAUNCH = "multi_mission_demo.launch.py"
 # Nodes the demo launches start only on a launch argument of their own name, which a scenario gives by turning
 # the node's flag of the same name on: `node_flags: {ring_fit: {ring_fit: true}}`.
-FLAG_STARTED_NODES = ("ring_fit", "loc_node", "recovery_cv")
+FLAG_STARTED_NODES = ("ring_fit", "loc_node", "recovery_cv", "flow_odometry", "health_monitor")
 
 # What the sim's oracle detector (LOC-5) reports each kind of object as, on the detection contract. A marker with
 # no digit is one of the four larger boundary markers. A payload is not an object of the contract.
@@ -191,6 +191,8 @@ def _object_sdf(item: dict) -> str:
             return sdf_objects.build_red_white_target_sdf(name, size=float(item.get("size_m", 5.0)), num_rings=int(item.get("rings", 8)))
         if kind == "marker":
             return sdf_objects.build_marker_sdf(name, size=float(item["size_m"]), digit=item["digit"])
+        if kind == "home_tag":
+            return sdf_objects.build_home_tag_sdf(name, size=float(item.get("size_m", 0.8)))
         if kind == "x_mat":
             return sdf_objects.build_x_mat_sdf(name, size=float(item.get("size_m", 5.0)), arm_width=float(item.get("arm_width_m", 0.5)))
         if kind == "bucket":
@@ -442,6 +444,14 @@ def build_params(scenario: Scenario, shipped: dict, flags_on: bool) -> dict:
                 raise BuildError(f"node flag '{node}.features.{flag}' is not declared in the shipped params file {scenario.params}")
             if flags_on:
                 params[node]["ros__parameters"]["features"][flag] = value
+    # A scenario may give a node other values for parameters the shipped file already holds (only with its flags on: flags off is the shipped file).
+    for node, values in scenario.node_params.items():
+        shipped_values = (shipped.get(node) or {}).get("ros__parameters") or {}
+        for name, value in (values or {}).items():
+            if name not in shipped_values or name == "features":
+                raise BuildError(f"node parameter '{node}.{name}' is not a parameter in the shipped params file {scenario.params}" + (" (flags are set with node_flags)" if name == "features" else ""))
+            if flags_on:
+                params[node]["ros__parameters"][name] = value
     return params
 
 

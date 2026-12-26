@@ -111,6 +111,8 @@ run_test "" tools/test/test_build_ledger.py
 run_test "" tools/test/test_fc_param_check.py
 run_test "" tools/test/test_dataflash_pull.py
 run_test "" tools/test/test_ops_documents.py
+run_test "" tools/test/test_impulse_rig.py
+run_test "" tools/test/test_ground_station.py
 run_test "" tools/test/test_dataflash_params.py
 run_test "" sim/test/test_nightly.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_centring_controller.py
@@ -153,6 +155,9 @@ else
     run_test src/drone_target_cv src/drone_target_cv/test/test_ring_fit_node.py
     run_test src/drone_target_cv src/drone_target_cv/test/test_green_x.py
     run_test src/drone_target_cv src/drone_target_cv/test/test_recovery_cv_node.py
+    run_test src/drone_target_cv src/drone_target_cv/test/test_home_finders.py
+    run_test src/drone_target_cv src/drone_target_cv/test/test_flow_odometry.py
+    run_test src/drone_target_cv src/drone_target_cv/test/test_flow_odometry_node.py
     run_test "" src/drone_mission_demo/test/test_feature_flags_config.py
     run_test src/drone_mission_core src/drone_mission_core/test/test_feature_plumbing.py
     run_test src/drone_mission_core src/drone_mission_core/test/test_bringup.py
@@ -171,10 +176,16 @@ else
     run_test src/drone_mission_core src/drone_mission_core/test/test_estimator_feed.py
     run_test "" src/drone_mission_core/test/test_executor_target_estimator.py
     run_test "" src/drone_mission_core/test/test_survey_search.py
+    run_test src/drone_mission_core src/drone_mission_core/test/test_revisit.py
+    run_test src/drone_mission_core src/drone_mission_core/test/test_gps_health.py
+    run_test src/drone_mission_core src/drone_mission_core/test/test_wind_compensation.py
+    run_test src/drone_mission_core src/drone_mission_core/test/test_release_offset.py
+    run_test src/drone_mission_core src/drone_mission_core/test/test_precision_loiter.py
     run_test "" src/drone_mission_core/test/test_context_target_access.py
     run_test src/drone_mission_core src/drone_mission_core/test/test_height_estimator.py
     run_test "" src/drone_mission_demo/test/test_frame_time_missions.py
     run_test "" src/drone_mission_demo/test/test_centring_missions.py
+    run_test "" src/drone_mission_demo/test/test_release_offset_mission.py
     run_test "" src/drone_mission_demo/test/test_drop_release_gates.py
     run_test "" src/drone_mission_demo/test/test_delivery_set_down.py
     run_test "" src/drone_mission_demo/test/test_smart_reacquire.py
@@ -189,10 +200,15 @@ else
     run_test src/vision_pipeline src/vision_pipeline/test/test_logger_node.py
     run_test "" tools/test/test_flag_profile.py
     run_test "" tools/test/test_go.py
+    run_test "" tools/test/test_slot_clock.py
     run_test "" tools/test/test_bundle_attempt.py
     run_test "" tools/test/test_field_setup.py
     run_test "" tools/test/test_readiness_kit.py
     run_test "" tools/test/test_post_flight.py
+    run_test "" tools/test/test_release_confirm.py
+    run_test "" tools/test/test_release_offset_fit.py
+    run_test "" tools/test/test_judges_list_view.py
+    run_test "" tools/test/test_attempt_download.py
     run_test "" tools/test/test_score_model.py
     run_test "" tools/test/test_freeze_check.py
     run_test "" tools/test/test_rollback_documents.py
@@ -217,6 +233,9 @@ else
     run_test "" sim/test/test_watchdog_check.py
     run_test "" sim/test/test_preflight_check.py
     run_test "" sim/test/test_attempt_check.py
+    run_test "" sim/test/test_statustext_from_tlog.py
+    run_test "" sim/test/test_splat_twin.py
+    run_test "" sim/test/test_flow_check.py
     run_test "" sim/test/test_scenario.py
     run_test "" sim/test/test_runner.py
     run_test "" sim/test/test_gates.py
@@ -244,6 +263,8 @@ else
     run_test "" sim/test/test_inject.py
     run_test "" sim/test/test_loc_check.py
     run_test src/drone_utils src/drone_utils/test/test_stream_keeper.py
+    run_test src/drone_utils src/drone_utils/test/test_health.py
+    run_test src/drone_utils src/drone_utils/test/test_health_monitor_node.py
     run_test "" src/drone_utils/test/test_takeoff_cancel.py
     run_test "" src/drone_utils/test/test_preflight.py
     run_test src/argus_camera src/argus_camera/test/test_argus_camera.py
@@ -257,6 +278,8 @@ else
     run_test "" src/argus_localisation/test/test_digit_reader.py
     run_test "" src/argus_localisation/test/test_digit_vote.py
     run_test "" src/argus_localisation/test/test_judges_list.py
+    run_test "" src/argus_localisation/test/test_second_pass.py
+    run_test "" tools/test/test_second_pass_tool.py
 
     # The detector must find the target that bullseye_try.py itself generates.
     echo "== tools/bullseye_try.py"
