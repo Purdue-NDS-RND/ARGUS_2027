@@ -125,7 +125,7 @@ def test_a_day_is_written_one_way(day):
 def test_the_digit_is_looked_for_in_the_right_hand_white_triangle():
     corners = square(1000.0, 800.0, 200.0, 70.0)
     rules = draw_marker(ground(1), corners, 8)
-    centred = draw_marker(ground(1), corners, 8, synth_targets.SurveyMarker)
+    centred = draw_marker(ground(1), corners, 8, lambda **settings: synth_targets.SurveyMarker(centred=True, **settings))
     assert det_schema.digit_is_on_the_right(rules, corners) and not det_schema.digit_is_on_the_right(centred, corners)
     for quarter in (1, 2, 3):  # corners that start at another corner say the digit stands another way
         assert not det_schema.digit_is_on_the_right(rules, corners[quarter:] + corners[:quarter])

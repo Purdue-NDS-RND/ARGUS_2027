@@ -48,6 +48,6 @@ spec-auditor: INCOMPLETE on six rows, all changed after the report and not audit
 
 - Check the README's box rules with whoever labels, before the first field day.
 - Keep the masters on the team Drive and pass that folder as `--drive-folder`.
-- Decide on `tools/synth_targets.py`'s `marker27` and the sim's marker (`build_marker_sdf`): both still draw the digit centred on the X. They were outside this row and are not changed. Pictures of them must not be trained on.
+- (Settled 26 December 2026.) `tools/synth_targets.py`'s `marker27` and the sim's marker (`build_marker_sdf`) now draw the digit where the rules do. The centred digit is only drawn when asked for (`centred=True`), and pictures of it must not be trained on.
 
 **Known limit:** a target under 30% in view has no label, so a detector that finds it is counted wrong.
