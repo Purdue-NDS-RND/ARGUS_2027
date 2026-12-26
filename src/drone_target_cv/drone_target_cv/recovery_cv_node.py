@@ -26,6 +26,11 @@ the ground by whoever reads it at that class's own plane height
     a reader can tell "looked and saw nothing" from "did not look".
   - Every ten seconds of frames it says in the log how many it looked at
     and how many had the X and the bucket.
+  - The X's arms may be narrower than the 0.5 m the detector was built on.
+    The node keeps one `green_x.Detector` for its life: it reads the arms'
+    width off the frames that have the whole X in them and holds the
+    bucket's size to that in the frames from close by, which cannot say
+    it. The width is said once in the log when it is first known.
 
 Visual homing (REC-7b), two more node flags, each false by default and each
 needing `features.recovery_cv`: with `features.marker_homing` the home
@@ -111,6 +116,8 @@ class RecoveryCvNode(Node):
         from drone_target_cv import green_x
 
         self._contract, self._vision_messages, self._green_x = contract, vision_messages, green_x
+        self._detector = green_x.Detector()  # one for the node's life: it remembers the arms' width from the frames with the whole X
+        self._arms_said = False
         self._PolygonStamped, self._Point32 = PolygonStamped, Point32
         mode = str(self.get_parameter("camera_mode").get_parameter_value().string_value).strip()
         airframe = str(self.get_parameter("airframe").get_parameter_value().string_value).strip()
@@ -292,13 +299,17 @@ class RecoveryCvNode(Node):
         try:
             self.counts["looked at"] += 1
             started = time.perf_counter()
-            result = self._green_x.detect(frame)
+            result = self._detector.detect(frame)
             self.slowest_ms = max(self.slowest_ms, (time.perf_counter() - started) * 1000.0)
             detections = self._green_x.to_detections(result)
             if result.x is not None and not self.counts["x found"]:
                 self.get_logger().info(f"Recovery detector: the X first found, at ({result.x.cx:.0f}, {result.x.cy:.0f}) px with confidence {result.x.score:.2f}")
             if result.bucket is not None and not self.counts["bucket found"]:
                 self.get_logger().info(f"Recovery detector: the bucket first found, at ({result.bucket.cx:.0f}, {result.bucket.cy:.0f}) px")
+            arms_m = self._detector.ruler.arm_width_m
+            if arms_m is not None and not self._arms_said:
+                self._arms_said = True
+                self.get_logger().info(f"Recovery detector: the X's arms read {arms_m:.2f} m wide; the bucket's size is held to that from here on")
             self.counts["x found"] += result.x is not None
             self.counts["bucket found"] += result.bucket is not None
             found = self._contract.DetectionSet(stamp_ns=stamp_ns, frame_id=str(header.frame_id), detections=detections)

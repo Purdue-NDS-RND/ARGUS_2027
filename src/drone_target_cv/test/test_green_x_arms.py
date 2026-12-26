@@ -1,0 +1,220 @@
+"""The green X and bucket detector on arms of any width from 0.1 to 0.5 m (REC-1): tools/synth_targets.py draws the mats.
+
+The rules' example X has arms about 2% of the mat's width, 0.1 m on a 5 m mat; the detector was built on 0.5 m.
+"""
+
+import math
+import sys
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+
+SRC = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(SRC / "drone_target_cv"), str(SRC / "drone_mission_core"), str(SRC.parent / "tools")]
+
+import synth_targets  # noqa: E402
+from drone_target_cv import green_x as gx  # noqa: E402
+
+FOCAL_PX = 778.0  # the downward camera's focal length at 1280 px wide (the spec's number)
+SIM_SIZE, SIM_FOCAL_PX = (640, 360), 389.0  # the sim's downward camera
+ARM_SPAN_M = 2.0 * (2.5 * math.sqrt(2.0) - 0.25)  # arm tip to arm tip of the 5 m mat
+ARMS_M = (0.1, 0.2, 0.3, 0.5)
+ORANGE = (20, 110, 235)
+
+
+def x_mat(arm_m, height_m, bucket=True, rotation_deg=20.0, offset=(30.0, -20.0), seed=1, shape="square", **more):
+    """The X mat with arms `arm_m` wide as the downward camera sees it from `height_m`, and its truth."""
+    options = synth_targets.RenderOptions(width=1280, height=720, mpp=height_m / FOCAL_PX, rotation_deg=rotation_deg, offset_px=offset, background="noise", supersample=2, **more)
+    return synth_targets.render(synth_targets.XMat(arm_width_m=arm_m, bucket=bucket, shape=shape), options, seed=seed)
+
+
+def sim_mat(arm_m, height_m, bucket=True, offset=(0.0, 0.0), rotation_deg=20.0, **more):
+    options = synth_targets.RenderOptions(width=SIM_SIZE[0], height=SIM_SIZE[1], mpp=height_m / SIM_FOCAL_PX, rotation_deg=rotation_deg, offset_px=offset, background="noise", supersample=2, **more)
+    return synth_targets.render(synth_targets.XMat(arm_width_m=arm_m, bucket=bucket), options, seed=2)
+
+
+def off_by(found, truth):
+    return math.hypot(found.cx - truth["center_px"][0], found.cy - truth["center_px"][1])
+
+
+def angle_error_deg(found_rad, rotation_deg):
+    true = (45.0 - rotation_deg) % 90.0
+    return abs((math.degrees(found_rad) - true + 45.0) % 90.0 - 45.0)
+
+
+@pytest.mark.parametrize("arm_m", ARMS_M)
+@pytest.mark.parametrize("height_m", [8.0, 10.0, 15.0, 20.0, 25.0])
+def test_the_whole_x_is_found_and_measured_whatever_its_arms_width(arm_m, height_m):
+    image, truth = x_mat(arm_m, height_m)
+    found = gx.detect(image).x
+    assert found is not None, "no X"
+    assert off_by(found, truth) <= max(2.0, 0.01 * ARM_SPAN_M * FOCAL_PX / height_m) and angle_error_deg(found.angle_rad, 20.0) <= 3.0
+    # The X's own size and the arm's width in metres, read off the X: its width against its length.
+    # (From 25 m a 0.1 m arm is a pixel and a half wide in the shrunk picture, and reads up to a third wide.)
+    assert found.whole and found.arm_width_m == pytest.approx(arm_m, rel=0.25 if height_m < 20.0 else 0.35)
+    assert found.span_px == pytest.approx(ARM_SPAN_M * FOCAL_PX / height_m, rel=0.15)
+    assert found.arm_width_px == pytest.approx(arm_m * FOCAL_PX / height_m, rel=0.25, abs=1.5)
+
+
+@pytest.mark.parametrize("arm_m", ARMS_M)
+@pytest.mark.parametrize("height_m", [4.0, 6.0, 8.0, 10.0, 15.0])
+def test_the_bucket_is_found_on_the_crossing_whatever_the_arms_width(arm_m, height_m):
+    """On 0.1 m arms the bucket is twice the arm's width and covers the crossing: the X is four pieces round it."""
+    image, truth = x_mat(arm_m, height_m)
+    found = gx.detect(image)
+    assert found.x is not None and off_by(found.x, truth) <= max(2.0, 0.01 * ARM_SPAN_M * FOCAL_PX / height_m)
+    assert found.bucket is not None and off_by(found.bucket, truth) <= 2.0
+    assert found.bucket.width == pytest.approx(0.2 * FOCAL_PX / height_m, rel=0.4)  # (the same line the node's test holds the 0.5 m mat to)
+
+
+@pytest.mark.parametrize("arm_m", [0.1, 0.2, 0.3])
+@pytest.mark.parametrize("height_m", [3.0, 4.0, 5.0, 6.0])
+def test_narrow_arms_are_found_with_the_mat_running_out_of_the_picture(arm_m, height_m):
+    for offset in ((30.0, -20.0), (-120.0, 60.0)):
+        image, truth = x_mat(arm_m, height_m, offset=offset)
+        found = gx.detect(image).x
+        assert found is not None, offset
+        assert off_by(found, truth) <= max(2.0, 0.01 * ARM_SPAN_M * FOCAL_PX / height_m) and angle_error_deg(found.angle_rad, 20.0) <= 3.0
+        # With a tip out of the picture the arm's length is not all there: the width reads as the arm's or wider, never narrower.
+        assert not found.whole and 0.8 * arm_m <= found.arm_width_m <= 0.5
+
+
+def test_narrow_arms_are_found_tilted_blurred_dim_and_on_a_round_mat():
+    for case in ({"tilt_deg": (8.0, -6.0)}, {"blur_sigma_px": 1.0, "noise_sigma": 4.0}, {"brightness": 0.8}, {"shape": "circle"}, {"bucket": False}):
+        for height_m in (6.0, 12.0, 20.0):
+            image, truth = x_mat(0.1, height_m, **case)
+            found = gx.detect(image)
+            assert found.x is not None, (case, height_m)
+            assert off_by(found.x, truth) <= max(2.0, 0.01 * ARM_SPAN_M * FOCAL_PX / height_m) + (2.0 if "tilt_deg" in case else 0.0), (case, height_m)
+            assert (found.bucket is not None) == case.get("bucket", True) or height_m == 20.0, (case, height_m)  # (from 20 m the bucket is 4 px in the shrunk picture)
+
+
+def test_on_half_metre_arms_the_ruler_changes_nothing():
+    """The mat the detector was built on: every size it goes by is the one it went by before."""
+    for height_m in (3.0, 4.0, 6.0, 10.0, 20.0, 30.0):
+        for shape in ("square", "circle"):
+            image, truth = x_mat(0.5, height_m, shape=shape)
+            found = gx.detect(image)
+            assert found.x is not None and found.x.arm_width_m >= 0.45, (height_m, shape, found.x)
+            assert found.x.span_px == pytest.approx(gx.ARM_LENGTH_OVER_WIDTH * found.x.arm_width_px)  # 13.1 arm widths, as it was
+            told = gx.detect(image, arm_width_m=0.5)
+            assert told.x.span_px == pytest.approx(gx.ARM_LENGTH_OVER_WIDTH * told.x.arm_width_px)  # 13.1 arm widths, as it was
+            assert (told.x.cx, told.x.cy, told.x.score) == (found.x.cx, found.x.cy, found.x.score)
+            assert (told.bucket is None) == (found.bucket is None)
+
+
+def test_the_arms_width_is_remembered_from_the_pictures_with_the_whole_x():
+    ruler = gx.ArmRuler()
+    assert ruler.arm_width_m is None
+    whole = [gx.detect(x_mat(0.1, height_m)[0]) for height_m in (15.0, 14.0, 13.0, 12.0, 11.0)]
+    for count, result in enumerate(whole, start=1):
+        assert result.x.whole
+        ruler.update(result)
+        assert (ruler.arm_width_m is None) == (count < gx.RULER_MIN_FRAMES)  # not on the word of one picture
+    assert ruler.arm_width_m == pytest.approx(0.1, rel=0.2)
+    # A picture with a tip out of it, or with no X, teaches nothing: the width it reads is only an upper bound.
+    cut = gx.detect(x_mat(0.1, 4.0)[0])
+    assert cut.x is not None and not cut.x.whole
+    before = ruler.arm_width_m
+    for _ in range(40):
+        ruler.update(cut)
+        ruler.update(gx.Result())
+    assert ruler.arm_width_m == before
+    # It is the median of the last few: one wild picture does not move it, a new mat does.
+    wild = gx.Result(gx.XDetection(0.0, 0.0, 0.0, 100.0, 5.0, 0.9, {}, 0.5, True))
+    ruler.update(wild)
+    assert ruler.arm_width_m == pytest.approx(before, rel=0.1)
+    for _ in range(gx.RULER_FRAMES):
+        ruler.update(wild)
+    assert ruler.arm_width_m == 0.5
+
+
+@pytest.mark.parametrize("arm_m", ARMS_M)
+def test_down_a_descent_the_bucket_is_found_at_every_height_whatever_the_arms_width(arm_m):
+    """A flight comes to the mat from above and goes down on the bucket: the sim's camera, 15 m to 0.9 m."""
+    detector = gx.Detector()
+    for height_m in (15.0, 14.0, 13.0, 12.0, 11.0, 10.0, 9.0, 8.0):
+        image, truth = sim_mat(arm_m, height_m, offset=(40.0, -25.0))
+        found = detector.detect(image)
+        assert found.x is not None and found.x.whole, height_m
+    assert detector.ruler.arm_width_m == pytest.approx(arm_m, rel=0.2)
+    for height_m in (6.0, 5.0, 4.0, 3.0, 2.5, 2.0, 1.5, 1.2, 1.0, 0.9):
+        for offset in ((0.0, 0.0), (60.0, -30.0)):
+            image, truth = sim_mat(arm_m, height_m, offset=offset)
+            found = detector.detect(image)
+            assert found.bucket is not None, (height_m, offset)
+            assert off_by(found.bucket, truth) <= 2.0, (height_m, offset)
+            assert found.bucket.width == pytest.approx(0.2 * SIM_FOCAL_PX / height_m, rel=0.12), (height_m, offset)
+            if found.x is not None:
+                assert off_by(found.x, truth) <= max(2.0, 0.01 * ARM_SPAN_M * SIM_FOCAL_PX / height_m), (height_m, offset)
+
+
+@pytest.mark.parametrize("arm_m", [0.1, 0.2, 0.3])
+def test_with_narrow_arms_remembered_the_bucket_is_still_held_to_the_x(arm_m):
+    """The flight-safety review's line for the near field, on narrow arms: on the crossing, and a bucket's size."""
+    bucket_px = 0.2 * SIM_FOCAL_PX / 1.5
+    image, truth = sim_mat(arm_m, 1.5, bucket=False)
+    cx, cy = truth["center_px"]
+    # The bucket where it should be is found; the same mat with nothing on it gives nothing.
+    right = image.copy()
+    cv2.circle(right, (int(round(cx)), int(round(cy))), int(round(bucket_px / 2)), ORANGE, -1)
+    assert gx.detect(right, arm_width_m=arm_m).bucket is not None
+    assert gx.detect(image, arm_width_m=arm_m).bucket is None
+    # A thing on the crossing far too big, or far too small, for a bucket.
+    for radius in (int(round(1.3 * bucket_px)), int(round(0.12 * bucket_px))):
+        wrong = image.copy()
+        cv2.circle(wrong, (int(round(cx)), int(round(cy))), radius, ORANGE, -1)
+        assert gx.detect(wrong, arm_width_m=arm_m).bucket is None, radius
+    # A thing of a bucket's size along one arm, 0.9 m from the crossing, or on the bare mat between the arms.
+    step = 0.9 * SIM_FOCAL_PX / 1.5
+    for angle_deg in (45.0 + 20.0, 90.0 + 20.0):
+        angle = math.radians(angle_deg)
+        spot = (int(round(cx + step * math.cos(angle))), int(round(cy - step * math.sin(angle))))
+        aside = image.copy()
+        cv2.circle(aside, spot, int(round(bucket_px / 2)), ORANGE, -1)
+        found = gx.detect(aside, arm_width_m=arm_m).bucket
+        assert found is None or math.hypot(found.cx - spot[0], found.cy - spot[1]) > 20.0, angle_deg
+
+
+@pytest.mark.parametrize("arm_m", [0.1, 0.2, 0.3])
+def test_with_narrow_arms_remembered_what_is_not_the_mat_is_still_nothing(arm_m):
+    """Narrow arms are little of a picture from close by, so less green is asked of it: grass, targets and markers must still not pass for the mat."""
+    rng = np.random.default_rng(5)
+    grass = np.clip(np.array([60, 140, 70], dtype=np.float32) + rng.normal(0.0, 18.0, (360, 640, 3)), 0, 255).astype(np.uint8)
+    cv2.circle(grass, (320, 180), 40, ORANGE, -1)  # an orange ball on grass
+    assert gx.detect(grass, arm_width_m=arm_m) == gx.Result()
+    for target, mpp in ((synth_targets.Bullseye(), 1.5 / SIM_FOCAL_PX), (synth_targets.Bullseye(), 4.0 / SIM_FOCAL_PX), (synth_targets.NumberedMarker(digit=8), 0.002), (synth_targets.SurveyMarker(digit=4), 0.002)):
+        image, _ = synth_targets.render(target, synth_targets.RenderOptions(width=640, height=360, mpp=mpp, background="noise", supersample=2), seed=1)
+        assert gx.detect(image, arm_width_m=arm_m) == gx.Result(), target.name
+    # The delivery's red-and-white target on green ground, from close: a red disc ringed in white.
+    for height_m in (1.0, 2.0, 3.0, 5.0):
+        ground = np.clip(np.array([60, 140, 70], dtype=np.float32) + rng.normal(0.0, 14.0, (360, 640, 3)), 0, 255).astype(np.uint8)
+        options = synth_targets.RenderOptions(width=640, height=360, mpp=height_m / SIM_FOCAL_PX, background="plain", background_color=(70, 140, 60), supersample=2)
+        target, _ = synth_targets.render(synth_targets.Bullseye(size_m=1.5), options, seed=1)
+        mask = np.abs(target.astype(int) - np.array([60, 140, 70])).sum(axis=2) > 40
+        ground[mask] = target[mask]
+        assert gx.detect(ground, arm_width_m=arm_m) == gx.Result(), height_m
+    # A white sheet on grass with an orange thing on it and no arms at all.
+    sheet = np.clip(np.array([60, 140, 70], dtype=np.float32) + rng.normal(0.0, 14.0, (360, 640, 3)), 0, 255).astype(np.uint8)
+    cv2.rectangle(sheet, (40, 20), (600, 340), (240, 240, 240), -1)
+    cv2.circle(sheet, (320, 180), 26, ORANGE, -1)
+    assert gx.detect(sheet, arm_width_m=arm_m).bucket is None
+    # A shadow or a hook's rod over a narrow crossing is not a bucket.
+    image, truth = sim_mat(arm_m, 6.0, bucket=False)
+    cx, cy = (int(round(value)) for value in truth["center_px"])
+    rod = image.copy()
+    cv2.line(rod, (cx - 30, cy - 4), (cx + 30, cy + 4), (40, 40, 40), 5)
+    assert gx.detect(rod, arm_width_m=arm_m).bucket is None
+
+
+def test_a_few_hundred_renders_of_narrow_arms_and_no_false_alarm_on_the_negatives():
+    """The spec's lines on 0.1 m arms (as on 0.5 m: test_green_x.py), each picture by itself and with the arm's width remembered."""
+    sys.path.insert(0, str(SRC.parent / "tools"))
+    import green_x_try
+
+    report = green_x_try.evaluate(count=120, negatives=80, seed=4, arm_width_m=0.1)
+    assert report["recall"] >= 0.98 and report["false_alarms"] == [] and report["false_buckets"] == 0, report["misses"]
+    remembered = green_x_try.evaluate(count=40, negatives=80, seed=4, arm_width_m=0.1, known_arm=True)
+    assert remembered["recall"] >= 0.98 and remembered["false_alarms"] == [] and remembered["false_buckets"] == 0, remembered["misses"]

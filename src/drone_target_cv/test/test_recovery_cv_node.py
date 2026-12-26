@@ -102,6 +102,38 @@ def test_flag_on_the_x_and_the_bucket_go_out_on_the_contract_from_the_newest_fra
     assert len(node.publishers[HANDLE_TOPIC].sent) == 2 and node.publishers[HANDLE_TOPIC].sent[-1].header.stamp.nanosec == 801_000_000
 
 
+def narrow_mat(height_m, offset=(40.0, -25.0)):
+    options = synth_targets.RenderOptions(width=WIDTH, height=HEIGHT, mpp=height_m / FOCAL_PX, rotation_deg=20.0, offset_px=offset, background="noise", supersample=2)
+    return synth_targets.render(synth_targets.XMat(arm_width_m=0.1, bucket=True), options, seed=2)
+
+
+def test_the_node_remembers_the_arms_width_from_above_for_the_way_down(ros):
+    """Arms a tenth of a metre wide, as in the rules' example X: from close by the bucket is found because the node saw the whole X on its way there."""
+    with_vision_msgs(ros)
+    node = node_with(ros, **{"features.recovery_cv": True})
+
+    def seen(image, nanosec):
+        node.subscriptions[IMAGE_TOPIC](image_message(image, nanosec=nanosec))
+        return {detection.class_id: detection for detection in contract.decode(node.publishers[TOPIC].sent[-1]).detections}
+
+    for index, height_m in enumerate((15.0, 14.0, 13.0, 12.0, 11.0, 10.0)):
+        image, truth = narrow_mat(height_m)
+        found = seen(image, 100_000_000 + index * 33_000_000)
+        assert set(found) == {"green_x", "bucket"}, height_m
+        # The X's box is the X's own size, not thirteen widths of its narrow arm.
+        assert 0.6 * 6.57 * FOCAL_PX / height_m <= found["green_x"].width <= 1.15 * 6.57 * FOCAL_PX / height_m, height_m
+    said = [call.args[0] for call in node.logger.info.call_args_list if "arms read" in call.args[0]]
+    assert len(said) == 1 and "0.1" in said[0]  # once, when it is first known
+    low, truth = narrow_mat(1.2, offset=(30.0, -20.0))
+    found = seen(low, 900_000_000)
+    assert "bucket" in found and math.hypot(found["bucket"].cx - truth["center_px"][0], found["bucket"].cy - truth["center_px"][1]) <= 3.0
+    assert found["bucket"].width == pytest.approx(0.2 * FOCAL_PX / 1.2, rel=0.15)
+    # A node that has not seen the whole X reads the same picture as the 0.5 m mat's and holds the bucket to that: no bucket.
+    fresh = node_with(ros, **{"features.recovery_cv": True})
+    fresh.subscriptions[IMAGE_TOPIC](image_message(low, nanosec=900_000_000))
+    assert "bucket" not in {detection.class_id for detection in contract.decode(fresh.publishers[TOPIC].sent[-1]).detections}
+
+
 def test_a_handle_that_shows_goes_out_as_its_two_ends_with_the_images_stamp(ros):
     with_vision_msgs(ros)
     node = node_with(ros, **{"features.recovery_cv": True})
