@@ -1,0 +1,5 @@
+# The model registry (DAT-04): every trained model, what it was made from, its engines and its status. Metadata only: weights,
+# ONNX files and engines are on the team Drive and on the Jetsons. Edited with tools/training/registry.py, not by hand;
+# promoted only by tools/training/promote.py. The aircraft reads it when the node flag features.model_registry is on.
+schema: 1
+models: {}

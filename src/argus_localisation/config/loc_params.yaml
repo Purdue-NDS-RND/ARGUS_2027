@@ -7,6 +7,9 @@ loc_node:
     detector: "engine"         # "engine": the TensorRT engine at engine_path, run through Ultralytics on the Jetson; "oracle": the sim's stand-in
     engine_path: ""            # the engine file; empty: the node does not start on the engine detector
     engine_classes: ["marker"]   # what each of the engine's class numbers is on the detection contract (last year's engine has one class, the marker)
+    model_id: ""               # the detector's id in the model registry; read only with features.model_registry, which then stands in for the two above
+    model_registry_path: ""    # the registry: tools/training/registry.yaml in this machine's clone of the repo
+    engine_dir: ""             # the folder this machine keeps its engines in, outside the repo
     start_enabled: false       # false: the pipeline waits for /loc/set_enabled (the survey mission starts and stops it)
     sim_only: false            # true only in the sim: the oracle detector refuses to run without it and sim time
     ground_below_home_m: 0.0   # how far the ground under the survey is below home, in metres (negative: above it); where boxes are put when the rangefinder is not believed
@@ -36,3 +39,4 @@ loc_node:
       digit_vote: false            # A track's digit is the weighted vote of its readings, one digit to one track (digit_vote.py, LOC-8). Needs marker_tracker and digit_reader.
       judges_list: false           # Write the judges' list (ID,Latitude,Longitude), a KML and a map in judges_list_dir as the tracks change, a digit not read being a marked guess (judges_list.py, LOC-10). Needs marker_tracker.
       post_landing_pass: false     # Keep the survey's poses, ranges and final tracks beside its logged frames, for tools/second_pass.py after landing (second_pass.py, LOC-12). Needs survey_frame_log and marker_tracker; off until the organisers rule on processing after landing.
+      model_registry: false        # Load the detector by its model_id from the model registry, checking its sha256 and TensorRT version before it starts (model_registry.py, DAT-04). Off: engine_path and engine_classes, as before.

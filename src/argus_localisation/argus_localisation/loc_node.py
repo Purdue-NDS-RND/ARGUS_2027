@@ -76,6 +76,13 @@ With it on:
     on the earth from the fixes on GPS_TOPIC, and the count goes to the
     ground station as a STATUSTEXT. A marker with no digit yet is listed
     with a guess, marked as one; its track goes out unread all the same.
+  - `features.model_registry` (DAT-04; `detector: engine`) names the
+    detector by its `model_id` in the registry at `model_registry_path`
+    (tools/training/registry.yaml) instead of by `engine_path` and
+    `engine_classes`. Its engine is looked for in `engine_dir`, and its
+    sha256, TensorRT version and input shape are checked before it is
+    loaded (model_registry.py). On a mismatch this node does not start;
+    `tools/training/registry.py flight-check` makes the check before `go`.
   - `features.loc_median_position` (with the tracker on) makes a track's
     published position the weighted median of its sightings
     (final_position.py, LOC-9) instead of the filter's position.
@@ -148,6 +155,7 @@ class LocNode(Node):
             self.declare_parameter("features.digit_vote", False)
             self.declare_parameter("features.judges_list", False)
             self.declare_parameter("features.post_landing_pass", False)
+            self.declare_parameter("features.model_registry", False)
             self.declare_parameter("camera_mode", "")
             self.declare_parameter("airframe", "")
             self.declare_parameter("image_topic", "camera/image")
@@ -199,6 +207,14 @@ class LocNode(Node):
         except Exception as error:  # noqa: BLE001
             self._list_settings_problem = str(error)
             self.get_logger().error(f"judges_list_dir could not be declared ({error}): the judges' list cannot be written")
+        self._registry_settings_problem = ""
+        try:
+            self.declare_parameter("model_id", "")
+            self.declare_parameter("model_registry_path", "")
+            self.declare_parameter("engine_dir", "")
+        except Exception as error:  # noqa: BLE001
+            self._registry_settings_problem = str(error)
+            self.get_logger().error(f"the model registry's parameters could not be declared ({error}): no detector can be loaded by its model id")
         if not self._flag("features.loc_node"):
             self.get_logger().info("Localisation node off (features.loc_node): nothing subscribed, nothing published, no camera opened")
             return
@@ -230,9 +246,14 @@ class LocNode(Node):
         if name == "engine":
             from . import engine, pipeline
 
+            if self._flag("features.model_registry"):
+                file, classes = self._registered_engine()
+                return engine.load_engine(file, classes, pipeline.MIN_SCORE)
             return engine.load_engine(self._text("engine_path"), list(self.get_parameter("engine_classes").value or []), pipeline.MIN_SCORE)
         if self._flag("features.loc_tiling"):
             raise ValueError("features.loc_tiling is on with detector 'oracle': tiling has nothing to give the oracle, which does not look at the picture")
+        if self._flag("features.model_registry"):
+            raise ValueError("features.model_registry is on with detector 'oracle': the oracle is no trained model, and the registry has nothing to give it")
         from . import oracle
 
         if not self._flag(f"features.{oracle.FLAG}"):
@@ -251,6 +272,18 @@ class LocNode(Node):
             miss_rate=self._number("oracle_miss_rate"),
             false_alarms_per_frame=self._number("oracle_false_alarms_per_frame"),
         )
+
+    def _registered_engine(self) -> Tuple[Any, list]:
+        """(the engine's file, its classes) of the model `model_id` names in the registry (DAT-04), or an error saying why it may not run here."""
+        from . import model_registry
+
+        if self._registry_settings_problem:
+            raise ValueError(f"features.model_registry is on and its parameters could not be declared ({self._registry_settings_problem})")
+        found = model_registry.flight_engine(self._text("model_registry_path"), self._text("model_id"), self._text("engine_dir"), model_registry.installed_tensorrt())
+        self.get_logger().info(f"Detector from the model registry (features.model_registry): {found.model_id}, {found.path.name}, sha256 {found.sha256[:12]}; engine_path and engine_classes are not used")
+        if not found.promoted:
+            self.get_logger().warn(f"The detector {found.model_id} is {found.status}, and its engine {found.path.name} is not one a model was promoted on")
+        return found.path, list(found.classes)
 
     def _digit_reader(self, camera: Any) -> Tuple[Any, str]:
         """(the digit reader, "") when its flag is on and it can start; (None, why not) when it cannot; (None, "") when off.
