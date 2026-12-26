@@ -24,12 +24,17 @@ from __future__ import annotations
 import json
 import math
 import re
+import sys
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from drone_mission_core import detection_contract as contract
+CORE = Path(__file__).resolve().parents[2] / "src" / "drone_mission_core"
+if str(CORE) not in sys.path:  # every script here comes through this module, and most are run by themselves
+    sys.path.insert(0, str(CORE))
+
+from drone_mission_core import detection_contract as contract  # noqa: E402
 
 CLASSES = ("marker", "boundary_marker", "bullseye", "green_x", "bucket")
 if not set(CLASSES) <= set(contract.CLASSES):

@@ -118,3 +118,29 @@ python3 tools/training/registry.py flight-check --id det-y26n-1 --engine-dir <th
 It makes the node's own check and prints the `--engine` and `--engine-sha256` for `tools/go.py`. **Do not skip it:** the node makes the check again when it starts, but a refusal there is a line in its log. The mission does not wait for the node, so the aircraft would take off and survey with no detector.
 
 The node finds the engine built for the TensorRT it has, checks its sha256, and does not start on any mismatch. With the flag off it uses `engine_path` and `engine_classes` as before.
+
+## Evaluation and promotion (DAT-05)
+
+The test is a manifest's `test` split: whole field days, hand-checked. `eval.py` refuses it when the model was trained on one of its flights or frames; that no other flight of those days was used is for the person who builds the datasets. Every mode is scored in 4K pixels against the same labels, at the flight's own confidence (0.25) and IoU 0.5.
+
+```bash
+# the same model and test three times, for the comparison; `full` is what flies
+python3 tools/training/eval.py --model det-y26n-1 --file <engine> --manifest det-2027.2 --mode full --images <frames> --labels <labels.json> --flights truth.yaml --out full.json
+python3 tools/training/eval.py ... --mode tiled  --out tiled.json
+python3 tools/training/eval.py ... --mode merged --out merged.json
+python3 tools/training/eval.py --compare full.json tiled.json merged.json
+# on the Jetson, in the power mode that will fly:
+python3 tools/training/latency.py --model det-y26n-1 --file <engine> --images <frames> --out latency.json
+# and the decision:
+python3 tools/training/promote.py --id det-y26n-1 --evaluation full.json --latency latency.json --parity parity.json --check-only   # then without
+```
+
+**The report** has, for each class, AP50, precision and recall, and recall by height and by size; false positives a frame by background; and how often one kind of marker was taken for the other. A class is scored only in frames somebody looked for it in.
+
+**`--flights`** adds the mission's measure. It replays logged surveys through the flight's own pipeline and holds the list to where the markers were laid (`det_mission.py` shows the file's form): markers seen in 3 frames or more, digits right after the vote (with `--digit-model`), and position error, whole and with each flight's common offset taken off. A survey must hold at least one of its flight's labelled frames, by capture stamp. `full` gives the in-flight list, `merged` the list after the second pass.
+
+**The rule:** marker recall 0.95 or more at 25 to 40 ft; 0.05 false positives a frame or fewer; bullseye and X recall 0.99 or more at 7.6 to 30 m; p95 latency 50 ms or less at 736 x 1280 FP16.
+
+`promote.py` holds each recall to its line at every height, so finds at 25 ft do not make up for misses at 40. It promotes on whole evidence only and otherwise lists everything that is missing. It needs all three reports, about the same engine (the promotion is of that engine alone); a manifest of this repo; 100 test frames; 100 objects for each recall and 30 in each height band; 200 timed frames; a mission-level measure over 10 laid markers; and nobody having skipped a class in the test frames. Those counts are this repo's choice, not the spec's: they are at the top of `promote.py`. It finds slips and old reports. It cannot tell a report somebody wrote by hand.
+
+**Merged marker classes.** To settle `separate` against `merged`, build both datasets from the same labels (`--marker-classes`), train both, score both on **one** manifest (`--manifest` is the test, not what the model was trained on), and compare their reports on the marker rows and "markers taken for the other kind". `eval.py` splits a merged marker by its size on the ground (over 0.9 m is a boundary marker). Merged can be scored but not flown yet: the flight's pipeline has no such split.
