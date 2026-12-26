@@ -7,19 +7,26 @@ typo is an error that names the key and never a silently ignored setting.
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import inject  # noqa: E402  (sim/inject.py: what a GPS event may be)
+import sensor_profiles  # noqa: E402  (sim/sensor_profiles.py: the camera profiles)
 
 KEYS = {
     "description", "mission", "site", "seed", "timeout_s", "sequence", "params", "launch",
     "config", "targets", "payload", "bucket", "coordinate_error", "flags", "node_flags", "objects", "waypoints",
     "wind", "gps_events", "sun", "sensor_profile", "sitl_params", "judge", "list_file", "driver", "sim_time",
+    "sensor_check", "truth_poses",
 }  # fmt: skip
 REQUIRED = ("mission", "site")
 
 # Tools that fly the vehicle themselves, in place of a mission launch, with
 # the settings each takes. fence_check: sim/fence_check.py.
-DRIVERS = {"fence_check": {"speed_mps", "height_m"}}
+DRIVERS = {"fence_check": {"speed_mps", "height_m"}, "hover": {"height_m", "hold_s"}}
 
 OBJECT_KINDS = {
     "bullseye": {"size_m", "rings"},
@@ -28,7 +35,7 @@ OBJECT_KINDS = {
     "bucket": {"mass_kg", "diameter_m", "height_m"},
     "payload": {"mass_kg", "size_m"},
 }
-OBJECT_COMMON = {"name", "kind", "at", "on_top_of", "heading_deg"}
+OBJECT_COMMON = {"name", "kind", "at", "on_top_of", "carried", "heading_deg"}
 
 # SIM-03's wind levels: mean speed, gust and one discrete gust, in m/s.
 WIND_LEVELS = {
@@ -38,8 +45,25 @@ WIND_LEVELS = {
 }
 WIND_KEYS = {"level", "mean_mps", "gust_mps", "discrete_gust_mps", "direction_deg"}
 
-# Camera and vehicle variants. SIM-05 adds the survey and still profiles.
-SENSOR_PROFILES = {"delivery": {"model": "iris_downcam", "bridge": "config/bridge.yaml"}}
+# Camera and vehicle variants: the profiles sim/sensor_profiles.py generates from one template (SIM-05).
+# mass_kg: the Iris's links as the sim's models give them (base 1.5, IMU 0.15, four rotors of 0.025, the camera
+# 0.005; the flow camera's 0.005 more is not counted). cda_m2: its drag area for the wind (SIM-03), 0.08 m2 until
+# the hover test on our airframe (DAT-10). min_rate_hz: the frame rate, in sim time, a flight's sensor check
+# holds the profile's camera to (survey: 8 of its 10 Hz), or None.
+MIN_RATE_HZ = {"survey": 8.0}
+MIN_REAL_TIME_FACTOR = 0.8  # and the real-time factor such a flight must keep
+SENSOR_PROFILES = {
+    name: {
+        "model": profile["model"],
+        "bridge": profile["bridge"],
+        "mass_kg": 1.755,
+        "cda_m2": 0.08,
+        "min_rate_hz": MIN_RATE_HZ.get(name),
+        "flow_camera": profile["flow"],
+        "headless_only": profile["headless_only"],
+    }
+    for name, profile in sensor_profiles.PROFILES.items()
+}
 
 COORDINATE_ERROR_FORMS = ({"east_m", "north_m"}, {"radius_m"}, {"max_radius_m"})
 
@@ -77,6 +101,8 @@ class Scenario:
     list_file: str | None = None  # where the mission writes its judges' list (localisation)
     driver: dict | None = None  # {"tool": ..., settings}: flies the vehicle in place of a mission launch
     sim_time: bool = False  # variant on runs the whole sim on Gazebo's clock (FND-03); off is wall time, as in 2026
+    sensor_check: bool = False  # the flight is run beside sim/sensor_check.py and must pass it (SIM-05)
+    truth_poses: bool = False  # true poses go out on /sim/truth/poses during the flight (sim/truth_poses.py)
     description: str = ""
     extra: dict = field(default_factory=dict)
 
@@ -99,8 +125,11 @@ def _check_object(item, index: int, where: str) -> dict:
     unknown = sorted(str(key) for key in set(item) - OBJECT_COMMON - OBJECT_KINDS[kind])
     if unknown:
         raise BuildError(f"{where}: object '{name}' ({kind}) has unknown key(s) {', '.join(unknown)}")
-    if ("at" in item) == ("on_top_of" in item):
-        raise BuildError(f"{where}: object '{name}' needs exactly one of 'at' and 'on_top_of'")
+    places = [key for key in ("at", "on_top_of", "carried") if key in item]
+    if len(places) != 1:
+        raise BuildError(f"{where}: object '{name}' needs exactly one of 'at', 'on_top_of' and 'carried'")
+    if "carried" in item and (item["carried"] is not True or kind != "payload"):
+        raise BuildError(f"{where}: object '{name}': only a payload can be carried, and it is 'carried: true'")
     if "at" in item:
         at = item["at"]
         fixed = isinstance(at, dict) and set(at) == {"east_m", "north_m"}
@@ -187,9 +216,10 @@ def parse_scenario(data, path: Path) -> Scenario:
     gps_events = data.get("gps_events") or []
     if not isinstance(gps_events, list):
         raise BuildError(f"{where}: gps_events must be a list")
-    for index, event in enumerate(gps_events):
-        if not isinstance(event, dict) or "at_s" not in event or "kind" not in event:
-            raise BuildError(f"{where}: gps_events[{index}] needs at_s and kind")
+    try:
+        inject.check_events(gps_events)  # each has a time, a kind the injector knows and only that kind's settings
+    except inject.InjectError as error:
+        raise BuildError(f"{where}: {error}") from None
 
     sun = _mapping(data, "sun", where)
     if set(sun) - {"elevation_deg", "azimuth_deg"}:
@@ -209,7 +239,10 @@ def parse_scenario(data, path: Path) -> Scenario:
 
     sensor_profile = data.get("sensor_profile", "delivery")
     if sensor_profile not in SENSOR_PROFILES:
-        raise BuildError(f"{where}: sensor profile '{sensor_profile}' does not exist (profiles: {', '.join(SENSOR_PROFILES)})")
+        raise BuildError(f"{where}: sensor_profile '{sensor_profile}' does not exist (profiles: {', '.join(SENSOR_PROFILES)})")
+    for key in ("sensor_check", "truth_poses"):
+        if not isinstance(data.get(key, False), bool):
+            raise BuildError(f"{where}: {key} must be true or false, got {data[key]!r}")
 
     return Scenario(
         path=path,
@@ -239,6 +272,8 @@ def parse_scenario(data, path: Path) -> Scenario:
         list_file=None if data.get("list_file") is None else str(data["list_file"]),
         driver=driver,
         sim_time=sim_time,
+        sensor_check=data.get("sensor_check", False),
+        truth_poses=data.get("truth_poses", False),
         description=str(data.get("description", "")),
     )
 

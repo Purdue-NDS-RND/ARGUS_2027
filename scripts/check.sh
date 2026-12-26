@@ -91,6 +91,7 @@ run_test src/drone_mission_core src/drone_mission_core/test/test_features.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_time_health.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_pose_buffer.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_detection_contract.py
+run_test src/drone_mission_core src/drone_mission_core/test/test_target_access.py
 run_test src/drone_target_cv src/drone_target_cv/test/test_detection_stamp.py
 run_test src/drone_utils src/drone_utils/test/test_session_log_utils.py
 run_test src/drone_utils src/drone_utils/test/test_sdf_objects.py
@@ -107,6 +108,11 @@ run_test "" sim/test/test_target_placement.py
 run_test "" tools/test/test_land_plan.py
 run_test "" tools/test/test_build_ledger.py
 run_test "" sim/test/test_nightly.py
+run_test src/drone_mission_core src/drone_mission_core/test/test_centring_controller.py
+run_test src/drone_mission_core src/drone_mission_core/test/test_release_gates.py
+run_test src/drone_mission_core src/drone_mission_core/test/test_set_down.py
+run_test src/drone_mission_core src/drone_mission_core/test/test_reacquire.py
+run_test "" tools/test/test_cen_loop_sim.py
 
 # The 2027 build ledger must stay valid (see docs/build/SESSION.md).
 echo "== docs/build/features.json"
@@ -124,6 +130,8 @@ else
     run_test src/drone_target_cv src/drone_target_cv/test/test_target_detector.py
     run_test src/drone_target_cv src/drone_target_cv/test/test_contract_output.py
     run_test src/drone_target_cv src/drone_target_cv/test/test_contract_node.py
+    run_test src/drone_target_cv src/drone_target_cv/test/test_ring_fit.py
+    run_test src/drone_target_cv src/drone_target_cv/test/test_ring_fit_node.py
     run_test "" src/drone_mission_demo/test/test_feature_flags_config.py
     run_test src/drone_mission_core src/drone_mission_core/test/test_feature_plumbing.py
     run_test src/drone_mission_core src/drone_mission_core/test/test_feature_flag_rules.py
@@ -133,10 +141,25 @@ else
     run_test "" src/drone_mission_core/test/test_executor_pose_buffer.py
     run_test src/drone_mission_core src/drone_mission_core/test/test_projection_v2.py
     run_test src/drone_mission_core src/drone_mission_core/test/test_frame_projection.py
+    run_test src/drone_mission_core src/drone_mission_core/test/test_assignment.py
+    run_test src/drone_mission_core src/drone_mission_core/test/test_target_estimator.py
+    run_test src/drone_mission_core src/drone_mission_core/test/test_estimator_feed.py
+    run_test "" src/drone_mission_core/test/test_executor_target_estimator.py
+    run_test "" src/drone_mission_core/test/test_context_target_access.py
+    run_test src/drone_mission_core src/drone_mission_core/test/test_height_estimator.py
     run_test "" src/drone_mission_demo/test/test_frame_time_missions.py
+    run_test "" src/drone_mission_demo/test/test_centring_missions.py
+    run_test "" src/drone_mission_demo/test/test_drop_release_gates.py
+    run_test "" src/drone_mission_demo/test/test_delivery_set_down.py
+    run_test "" src/drone_mission_demo/test/test_smart_reacquire.py
+    run_test "" src/drone_mission_demo/test/test_sequences_2027.py
     run_test src/vision_pipeline src/vision_pipeline/test/test_logger_projection.py
     run_test src/vision_pipeline src/vision_pipeline/test/test_logger_node.py
     run_test "" tools/test/test_flag_profile.py
+    run_test "" tools/test/test_sim_sequence_copies.py
+    run_test "" tools/test/test_height_log.py
+    run_test "" tools/test/test_ring_fit_try.py
+    run_test "" tools/test/test_estimator_step_cost.py
     run_test "" tools/test/test_synth_targets.py
     run_test scripts scripts/test/test_pr_checks_tuning.py
     run_test "" sim/test/test_sim_camera.py
@@ -150,9 +173,22 @@ else
     run_test "" sim/test/test_scenario.py
     run_test "" sim/test/test_runner.py
     run_test "" sim/test/test_gates.py
+    run_test "" sim/test/test_ab.py
     run_test "" sim/test/test_time_base.py
     run_test "" sim/test/test_rate_check.py
     run_test "" sim/test/test_projection_check.py
+    run_test "" sim/test/test_estimator_check.py
+    run_test "" sim/test/test_height_check.py
+    run_test "" sim/test/test_replay_cdr.py
+    run_test "" sim/test/test_replay_bag.py
+    run_test "" sim/test/test_replay_core.py
+    run_test "" sim/test/test_replay_latency.py
+    run_test "" sim/test/test_replay_record.py
+    run_test "" sim/test/test_wind_model.py
+    run_test "" sim/test/test_wind.py
+    run_test "" sim/test/test_payload_bridge.py
+    run_test "" sim/test/test_sensors.py
+    run_test "" sim/test/test_inject.py
     run_test src/drone_utils src/drone_utils/test/test_stream_keeper.py
     run_test src/argus_camera src/argus_camera/test/test_argus_camera.py
     run_test src/argus_camera src/argus_camera/test/test_capture_clock.py

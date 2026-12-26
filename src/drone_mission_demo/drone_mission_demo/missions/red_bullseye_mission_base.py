@@ -5,10 +5,18 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from drone_mission_core.centring import CENTRE_FLAG, EstimatorCentring
+from drone_mission_core.centring_controller import (
+    BARO_HEIGHT_MARGIN_M,
+    RETUNE_FLAG,
+    CentringController,
+    CentringGains,
+)
 from drone_mission_core.features import get_feature_flag
 from drone_mission_core.frame_time import FRAME_TIME_FLAG
 from drone_mission_core.mission_api import BaseMission, MissionStatus
 from drone_mission_core.mission_context import MissionContext
+from drone_mission_core.reacquire import REACQUIRE_FLAG
 from drone_mission_core.time_guard import (
     DEFAULT_HOLD_TIMEOUT_S,
     TIME_HEALTH_FLAG,
@@ -32,6 +40,7 @@ EARTH_RADIUS_M = 6_371_000.0
 # tracking solution. A remembered ground point would otherwise let the vehicle
 # reach "centred" by its own movement, with no fresh image to say so.
 DEFAULT_FRAME_TIME_MAX_AGE_S = 0.5
+MAX_ESTIMATOR_CENTERING_TOLERANCE_M = 1.0  # "centred on the estimator's track" is never looser than this
 TRANSIT_YAW_DEG = 90.0
 HOLD_YAW_DEG = 90.0
 
@@ -85,6 +94,60 @@ class RedBullseyeMissionBase(BaseMission):
             self._frame_time_max_age_s = float(
                 spec.config.get("frame_time_max_age_s", DEFAULT_FRAME_TIME_MAX_AGE_S)
             )
+        # Centring on the estimator (CEN-01), only with the centre_on_estimator
+        # flag on: the error steered on is to the estimator's track, for the
+        # payload's release point. The offset is read when the sequence is
+        # built, so an airframe nobody has measured stops the executor on the
+        # ground.
+        self._estimator_centring: EstimatorCentring | None = None
+        self._last_centring_log: Time | None = None
+        self._last_centring_refusal_log: Time | None = None
+        if get_feature_flag(spec.features, CENTRE_FLAG):
+            from drone_mission_core import frame_projection
+
+            self._estimator_centring = EstimatorCentring(
+                frame_projection.payload_offset_from_config(spec.config, spec.name)
+            )
+        # How close to the estimator's track counts as centred (CEN-10), where
+        # the sequence says: read with centre_on_estimator on only, and checked
+        # here, when the sequence is built. A track that may not be descended
+        # on is given an infinite error, so the tolerance has to be finite.
+        self._estimator_centering_tolerance_m: float | None = None
+        if self._estimator_centring is not None and "estimator_centering_tolerance_m" in spec.config:
+            tolerance = spec.config["estimator_centering_tolerance_m"]
+            if (
+                isinstance(tolerance, bool)
+                or not isinstance(tolerance, (int, float))
+                or not 0.0 < tolerance <= MAX_ESTIMATOR_CENTERING_TOLERANCE_M
+            ):
+                raise ValueError(
+                    f"mission '{spec.name}': estimator_centering_tolerance_m must be a distance above 0 m and "
+                    f"no more than {MAX_ESTIMATOR_CENTERING_TOLERANCE_M:g} m, got {tolerance!r}"
+                )
+            self._estimator_centering_tolerance_m = float(tolerance)
+        # Smart re-acquisition (CEN-06), only with the smart_reacquire flag on:
+        # a lost track is looked for from the height that shows three sigma
+        # of it and a margin, in place of the 2026 one-metre climb.
+        self._smart_reacquire = None
+        if get_feature_flag(spec.features, REACQUIRE_FLAG):
+            from drone_mission_core.reacquire import half_footprint_per_m
+
+            from .smart_reacquire import SmartReacquire
+
+            camera = None if self._frame_camera is None else self._frame_camera[0]
+            self._smart_reacquire = SmartReacquire(self, half_footprint_per_m(camera))
+        # The retuned controller (CEN-02), only with the centring_retune flag
+        # on: soft deadband, Kp, a speed cap that follows the height above the
+        # ground, and a slew limit, in place of the 2026 gain and speed cap.
+        # Its gains are read (the spec's, or the sequence's `centring_` keys)
+        # when the sequence is built, so a bad one stops the executor on the
+        # ground.
+        self._centring_controller: CentringController | None = None
+        self._last_centring_lead_log: Time | None = None
+        if get_feature_flag(spec.features, RETUNE_FLAG):
+            self._centring_controller = CentringController(
+                CentringGains.from_config(spec.config)
+            )
 
     def _load_common_vision_config(self, config: dict) -> None:
         self._target_latitude = float(config.get("target_latitude", 0.0))
@@ -92,6 +155,11 @@ class RedBullseyeMissionBase(BaseMission):
         self._transit_altitude_m = float(config.get("transit_altitude_m", 20.0))
         self._fake_drop = bool(config.get("fake_drop", False))
         self._centering_tolerance_m = float(config.get("centering_tolerance_m", 0.35))
+        if self._estimator_centering_tolerance_m is not None:
+            # centre_on_estimator only (CEN-10): how close counts as centred on
+            # the estimator's track. The 2026 tolerance was tuned for the raw
+            # detection's noise and stays what the flag-off path uses.
+            self._centering_tolerance_m = self._estimator_centering_tolerance_m
         self._arrival_radius_m = float(config.get("arrival_radius_m", 3.0))
         self._arrival_alt_tolerance_m = float(
             config.get("arrival_alt_tolerance_m", 2.0)
@@ -162,6 +230,8 @@ class RedBullseyeMissionBase(BaseMission):
         self._last_velocity_log_time: Time | None = None
         self._time_guard = TimeGuard(self.name, self._time_guard_hold_timeout_s)
         self._time_guard_hold: tuple[float, float, float] | None = None
+        if self._estimator_centring is not None:
+            self._estimator_centring.forget()
 
     def _time_is_unhealthy(self, context: MissionContext) -> bool:
         """The stale-data guard (FND-03). Always False with its flag off."""
@@ -273,6 +343,9 @@ class RedBullseyeMissionBase(BaseMission):
     def _has_recent_target_detection(self, context: MissionContext) -> bool:
         if self._time_is_unhealthy(context):
             return False  # an unhealthy time base is "no target" (flag on only)
+        if self._estimator_centring is not None:
+            # centre_on_estimator: the target is the estimator's track, not the raw detection.
+            return self._estimator_solution(context) is not None
         detection = context.target_detection
         if detection is None:
             return False
@@ -287,6 +360,10 @@ class RedBullseyeMissionBase(BaseMission):
         context: MissionContext,
         max_centering_speed_mps: float | None = None,
     ) -> tuple[float, float, float] | None:
+        if self._estimator_centring is not None:
+            # centre_on_estimator (CEN-01): the estimator's track, aimed for the payload.
+            return self._estimator_tracking_solution(context, max_centering_speed_mps)
+
         if not self._has_recent_target_detection(context):
             return None
 
@@ -359,6 +436,120 @@ class RedBullseyeMissionBase(BaseMission):
         )
         return filtered_error_m, velocity_east, velocity_north
 
+    def _estimator_solution(self, context: MissionContext):
+        """centre_on_estimator only: this tick's `CentringSolution`, or None when there is no track to steer on.
+
+        The two 2026 limits on a usable target apply as before: none below
+        min_projection_altitude_m, and none further from the vehicle than
+        max_projection_distance_m.
+        """
+        centring = self._estimator_centring
+        if context.local_pose is None:
+            return None
+        if float(context.local_pose.pose.position.z) < self._min_projection_altitude_m:
+            return None
+        near = context.latlon_to_local_enu(self._target_latitude, self._target_longitude)
+        solution = centring.solve(context, near)
+        if solution is not None and solution.error_m > self._max_projection_distance_m:
+            return None
+        if solution is None and centring.track_id is not None and centring.last_refusal:
+            last = self._last_centring_refusal_log
+            if last is None or context.seconds_since(last) >= 2.0:
+                self._last_centring_refusal_log = context.now()
+                context.logger.warn(f"[{self.name}] no target to centre on: {centring.last_refusal}")
+        return solution
+
+    def _estimator_tracking_solution(
+        self,
+        context: MissionContext,
+        max_centering_speed_mps: float | None = None,
+    ) -> tuple[float, float, float] | None:
+        """centre_on_estimator only: (error, east velocity, north velocity) from the estimator's track.
+
+        The error is from the vehicle to where it must be for the payload to
+        be over the track. The estimator has filtered it, so the 2026
+        low-pass filter and deadband are not applied.
+
+        On a track the context's descend rule says no to (COASTING, or not
+        hit for 0.5 s) the steering goes on, toward where the estimator
+        expects the target, but the error is reported as infinite: the
+        mission does not descend, does not count itself centred, and so does
+        not start its fixed column or its release on a point it only
+        remembers. No track that can be steered on is no solution, which the
+        callers treat as a lost target.
+        """
+        solution = None
+        if not self._time_is_unhealthy(context):
+            solution = self._estimator_solution(context)
+        if solution is None:
+            if self._centring_controller is not None:
+                # The mission holds still on a lost target: what was being
+                # commanded is no guide to the next command.
+                self._centring_controller.reset()
+            return None
+        if self._centring_controller is not None:
+            # centring_retune (CEN-02).
+            velocity_east, velocity_north = self._retuned_velocity(
+                context, solution, max_centering_speed_mps
+            )
+        else:
+            max_speed = self._max_centering_speed_mps
+            if max_centering_speed_mps is not None:
+                max_speed = max(0.0, float(max_centering_speed_mps))
+            velocity_east, velocity_north = ground_offset_to_velocity(
+                east_error_m=solution.east_m,
+                north_error_m=solution.north_m,
+                gain_mps_per_m=self._centering_gain_mps_per_m,
+                max_speed_mps=max_speed,
+            )
+        if not solution.may_descend:
+            last = self._last_centring_log
+            if last is None or context.seconds_since(last) >= 2.0:
+                self._last_centring_log = context.now()
+                context.logger.warn(
+                    f"[{self.name}] not descending: {solution.why_not or 'the descend rule says no'}"
+                )
+            return math.inf, velocity_east, velocity_north
+        return solution.error_m, velocity_east, velocity_north
+
+    def _retuned_velocity(
+        self,
+        context: MissionContext,
+        solution,
+        max_centering_speed_mps: float | None,
+    ) -> tuple[float, float]:
+        """centring_retune only: this tick's command from the retuned controller.
+
+        The speed cap follows the height above the ground, from
+        `context.height_agl()`. A rangefinder's height is used as it is; a
+        barometer's, which is above home and not above the ground, is taken
+        as BARO_HEIGHT_MARGIN_M lower; with no height the cap is the lowest.
+        A caller's own speed limit applies as well. If the vehicle's
+        velocity is not there for the controller's lead, the log says so.
+        """
+        height = context.height_agl()
+        cap_height_m = None
+        if height is not None:
+            cap_height_m = height.value_m
+            if height.source != "rangefinder":
+                cap_height_m = max(0.0, cap_height_m - BARO_HEIGHT_MARGIN_M)
+        command = self._centring_controller.step(
+            solution.east_m,
+            solution.north_m,
+            cap_height_m,
+            context.now().nanoseconds * 1.0e-9,
+            speed_limit_mps=max_centering_speed_mps,
+            velocity_en_mps=context.vehicle_velocity(),
+        )
+        if not self._centring_controller.lead_applied:
+            last = self._last_centring_lead_log
+            if last is None or context.seconds_since(last) >= 2.0:
+                self._last_centring_lead_log = context.now()
+                context.logger.warn(
+                    f"[{self.name}] centring without its lead: no velocity from the pose history"
+                )
+        return command
+
     def _frame_time_projection(
         self,
         context: MissionContext,
@@ -427,6 +618,10 @@ class RedBullseyeMissionBase(BaseMission):
         )
 
     def _target_loss_grace_expired(self, context: MissionContext) -> bool:
+        if self._smart_reacquire is not None and self._smart_reacquire.track_is_lost(context):
+            # smart_reacquire: the estimator has called the track LOST after
+            # its own two seconds, and that is the grace.
+            return True
         if self._target_loss_start is None:
             self._target_loss_start = context.now()
             context.logger.warn(
@@ -468,6 +663,13 @@ class RedBullseyeMissionBase(BaseMission):
             )
             return RecoveryCommandResult(failed=True, reached_altitude=False)
 
+        if self._smart_reacquire is not None:
+            # smart_reacquire (CEN-06): None when there is no estimate to look
+            # round, and then the 2026 recovery below is flown.
+            smart = self._smart_reacquire.update(context)
+            if smart is not None:
+                return smart
+
         if self._recovery_target_altitude is None or self._recovery_hold_position is None:
             if self._recovery_attempts >= self._max_recovery_attempts:
                 context.logger.error(
@@ -475,6 +677,10 @@ class RedBullseyeMissionBase(BaseMission):
                     f"{self._max_recovery_attempts} attempts"
                 )
                 return RecoveryCommandResult(failed=True, reached_altitude=False)
+            if self._estimator_centring is not None:
+                # centre_on_estimator: the mission is looking again, so the track
+                # it was flying to is given up and the next one found is taken.
+                self._estimator_centring.forget()
 
             current_altitude = context.local_pose.pose.position.z
             next_altitude = current_altitude + self._not_found_ascent_m

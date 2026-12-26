@@ -247,6 +247,19 @@ python3 sim/gate.py check G0 sim/.state/suites/G0-<time>     # PASS, FAIL or INV
 - A gate's seeds and variants are fixed in `gates.yaml`; `--seeds` and `--variants` are refused for a gate. To compare flags off with on, fly its scenario by name.
 - G0-W2, G0-W3 and G0-W4 are G0 again after a later wave. G1 to G6 have their rules but no scenarios yet; the lane that builds a gate's scenarios adds them to `gates.yaml`. G7 and G8 need field data and a real flight.
 
+## A/B: flags off against flags on
+
+`sim/ab/run_ab.py` flies a plan's scenarios with every seed twice, flags off (the 2026 flight) and flags on, and says whether the plan's flag may be turned on (CEN-12). The plans are in `sim/ab/plans.yaml`: `drop` decides `drop_release_gates`, `delivery` decides `delivery_soft_set_down`; each has scenarios in calm air and in the strong wind (7 m/s), all on the 2027 sequences' sim copies, so the tuning compared is the aircraft's.
+
+```bash
+python3 sim/ab/run_ab.py drop                              # 12 flights with the plan's three seeds, about an hour
+python3 sim/ab/run_ab.py drop --seeds 1                    # one seed: 4 flights
+python3 sim/ab/run_ab.py drop --from sim/.state/suites/<folder> ...   # report from suites already flown
+python3 sim/ab/run_ab.py drop --report docs/results/YYYY-MM-DD-ab-drop.md
+```
+
+The report gives each side's flights, failures, median and largest error and median flight time, for calm and for wind. The flag passes when, with the flags on, the drop's median error is at most 0.15 m in calm air and 0.30 m in wind, nothing was released or flown under the floor (a delivery: released above 1.83 m), and there were no more failures than with the flags off. A missing or INVALID flight makes the comparison not a pass. The command's exit code is 0 for a pass.
+
 ## Competition sites
 
 `sim/sites/<name>.yaml` holds a field's coordinates: origin, ground elevation, runway, flight boundary, maximum height, takeoff point, compass rose and survey area. `sim/sites/apollo_xi.yaml` is the 2027 site; its coordinates are placeholders until someone checks them against the organisers' field map.
@@ -291,3 +304,150 @@ sim/run_sim.sh --exec python3 sim/orientation_check.py --direction north
 ```
 
 Each run ends with `PASS` or `FAIL` and the numbers. Run both after any change to the camera model.
+
+## Recording and replay
+
+`sim/replay/` records a flight's topics, in the sim and on the aircraft, and runs the flight code on the recording again, on the bench (SIM-09).
+
+**Record.** In the sim, add `--record` to any scenario run; the run folder gets a `bag/`:
+
+```
+sim/run_scenarios.sh delivery/baseline --record
+```
+
+Anywhere else (the aircraft, a hand-flown sim), with the nodes already running:
+
+```
+ros2 launch sim/replay/record.launch.py out:=/path/to/bag            # MCAP, wall time
+ros2 launch sim/replay/record.launch.py out:=bag storage:=sqlite3 use_sim_time:=true
+ros2 launch sim/replay/record.launch.py out:=bag tap_images:=/camera/image,/target_cv/annotated     # with frame taps: the bench
+```
+
+What is recorded is one list, `sim/replay/topics.py`: MAVROS pose, velocity, IMU, GPS, state, rangefinder and setpoints (servo outputs join the list with SIM-06, which decides how they reach ROS); camera info, under the 2026 name and the 2027 driver's; the 2026 detection topics and every detector on the contract; the estimator's tracks. Images are not recorded, and nothing writes frames to disk during a recording yet (`argus_camera`'s frame log is the writer for that; it is not wired to the driver).
+
+A **frame tap** (`taps.py`) puts one small message in the bag for every frame seen on an image topic, so the bag says when each frame arrived. The sim's `--record` taps `/camera/image` and `/target_cv/annotated`, and on a wall-time run Gazebo's clock (`/replay/sim_clock`). The launch file taps nothing unless `tap_images:=` names topics: a tap is one more subscriber, and on the aircraft nothing else listens to the raw `/camera/image`, so a tap makes the 2026 grabber deliver every raw frame, before the compressed frame the detector reads. Record a flight that counts without taps until the cost has been measured on the Jetson.
+
+MCAP needs rosbag2's MCAP plugin (`ros-humble-rosbag2-storage-mcap`); where it is not installed the sim's recorder falls back to sqlite3. The replay reads both.
+
+**Replay without ROS (`core`).** Reads the bag in plain Python and gives its poses, rangefinder readings and detections to the same objects the executor runs (pose history, projection v2, the target estimator), on the bag's own times. The same bag gives the same answer on any machine; CI runs it on bags the tests generate.
+
+```
+python3 sim/replay/core.py <bag> --truth-file <run folder>/truth.json --out metrics.json
+```
+
+It prints the estimator's error against the truth, the mean NIS and the fraction above 9.21, the time to lock, the time without a lock, and the capture-to-heard latency.
+
+**Where a frame's age comes from.** From the same bag, stage by stage (render, bridge, detector, publish):
+
+```
+python3 sim/replay/latency.py <bag> --out stages.json
+```
+
+**Replay through the real nodes (`ros`).** For the bench only. Plays the bag with its original stamps and `/clock`; start the nodes under test with `use_sim_time:=true` beside it. What the flight's own nodes published comes out under `/recorded/...` (recorded setpoints always do). The bag's poses and state come out under MAVROS's own names, so the launch does not start if a MAVROS is live in the same ROS domain, or if it cannot tell: never play a bag on the aircraft's network.
+
+```
+ros2 launch sim/replay/play.launch.py bag:=/path/to/bag
+```
+
+**The layouts.** The replay reads messages with its own table of layouts (`msgdefs.py`). Check the table against the installed messages whenever a message package changes: `sim/run_sim.sh --exec python3 sim/replay/check_defs.py`.
+
+## Wind
+
+A scenario's `wind:` is blown by `sim/wind.py`, which the runner starts beside the flight (SIM-03). On the vehicle the force fades out in the last half metre above where it stood (nothing below 0.1 m): standing in a strong wind the sim's vehicle is pushed about on its skids, the flight controller never sees it landed, and the flight ends in a timeout instead of a disarm. Payloads and buckets get the whole wind at any height.
+
+```yaml
+wind: {level: moderate, direction_deg: 225.0}       # 4 m/s with 1 m/s gusts, from the south-west
+wind: {mean_mps: 5.0, direction_deg: 270.0}          # a steady 5 m/s from the west
+```
+
+Levels: `calm`; `moderate`, 4 m/s with 1 m/s gusts; `strong`, 7 m/s with 2 m/s gusts and one 3 m/s discrete gust. `mean_mps`, `gust_mps` and `discrete_gust_mps` override a level. `direction_deg` is the bearing the wind comes from (0 is a north wind).
+
+Twenty times a second of sim time the tool takes the true velocity of the vehicle (and of every payload and bucket in the scenario) from Gazebo, and applies our own drag force, F = ½ ρ CdA |v_rel| v_rel, through Gazebo's ApplyLinkWrench system. CdA is 0.08 m² for the Iris. Gusts are Ornstein-Uhlenbeck processes along the wind, across it and vertically, with a correlation time of 2 to 5 s drawn per flight from the seed, so the same seed gives the same wind. Only a windy run's world has the wrench system; a calm run's world is the base world.
+
+The run folder gets `wind.jsonl` (every update) and `wind.json`, and the report says what the wind was. `hover/wind_5` is the pass flight: a 40 s hover in a steady 5 m/s wind, whose tilt must be within 20% of atan(F / mg).
+
+```
+sim/run_scenarios.sh hover/wind_5
+sim/run_scenarios.sh delivery/wind_moderate
+```
+
+## Payloads and the gripper
+
+A scenario's payload can hang from the vehicle and really be let go (SIM-06):
+
+```yaml
+payload: parcel
+config:
+  package_drop:
+    fake_drop: false          # the mission sends its release command
+objects:
+  - name: parcel
+    kind: payload
+    mass_kg: 0.5
+    size_m: [0.10, 0.10, 0.10]
+    carried: true             # hangs under the vehicle on a Gazebo detachable joint
+```
+
+The builder puts the package beside the camera, between the legs, with a detachable joint to the vehicle, and gives the flight controller a gripper (servo output 7) and a sprayer (servo output 8, what the 2026 drop commands). `sim/payload_bridge.py`, started by the runner beside the flight, reads the flight controller's servo outputs and is the only thing that acts on them: when a release output arrives at its release value it detaches the package, once. The judge then scores where the package came to rest. A carried payload can be at most 0.20 x 0.10 x 0.10 m, so that it stays out of the camera's view and clear of the legs and the ground.
+
+With `fake_drop: true` (the shipped sequences) the mission sends no command, no output moves, and the judge scores the vehicle's position at the mission's fake-release log line, as before.
+
+For a bucket (`bucket: <name>` in the scenario) the bridge takes hold when the gripper output arrives at its grab value, but only if the hook is within 0.10 m of the handle horizontally and 0.15 m vertically; otherwise nothing is attached and `grab_miss` is logged. No vehicle has a hook yet (REC-8), so this half has only been tried in unit tests.
+
+The run folder gets `payload_bridge.jsonl` and `payload_bridge.json`, and the report a "Payload bridge" row.
+
+```
+sim/run_scenarios.sh drop/release
+sim/run_scenarios.sh drop/release_wind
+```
+
+## Sensors
+
+The vehicle comes in four camera profiles, all generated from one template (`sim/models/iris_camera.sdf.template`) by `sim/sensor_profiles.py` (SIM-05). A scenario picks one with `sensor_profile:`.
+
+| Profile | Model | Downward camera | Also |
+| --- | --- | --- | --- |
+| `delivery` (the default) | `iris_downcam` | 640 x 360 at 30 Hz | today's model, byte for byte |
+| `survey` | `iris_survey` | 1280 x 720 at 10 Hz | a flight's sensor check holds it to 8 Hz of sim time and a real-time factor of 0.8 |
+| `still4k` | `iris_still4k` | 3840 x 2160 at 1 Hz | headless only: the sim refuses to open a window on it |
+| `flow` | `iris_flow` | 640 x 360 at 30 Hz | a flow camera, 640 x 400 mono at 60 Hz, on `/argus/camera/flow/image_raw` |
+
+Every downward camera has the IMX519's calibrated field of view (1.37635 rad). The models, their bridge files (`sim/config/bridge_<profile>.yaml`) and the camera driver's calibrations (`src/argus_camera/config/calibration/sim_<profile>.yaml`, modes `sim_survey`, `sim_still4k`, `sim_flow`) are committed. After changing the template or a profile:
+
+```bash
+python3 sim/sensor_profiles.py           # write the generated files
+python3 sim/sensor_profiles.py --check   # exit 1 if one is out of date (a test does this too)
+```
+
+Two scenario keys go with them:
+
+- `sensor_check: true` runs `sim/sensor_check.py` beside the flight. It counts the camera's frames as they arrive in ROS (by their sim-time stamps) and compares MAVROS's rangefinder with the true height (how far the vehicle has risen from where it stood) over the readings taken in a hover: above 2 m, slower than 0.3 m/s, tilted less than 5 degrees. The run fails if the 95th percentile is over 0.1 m, if the profile's frame-rate floor is missed, or if a flow camera gave no frames. The report gets "Sensors" rows.
+- `truth_poses: true` runs `sim/truth_poses.py`, which publishes the true pose of the vehicle and of every object of the scenario on `/sim/truth/poses` (`tf2_msgs/TFMessage`, 30 Hz of sim time; `child_frame_id` is the model's name). Nothing on the aircraft has such a topic: it is for the sim's checks and the sim-only oracle detector.
+
+```bash
+sim/run_scenarios.sh hover/survey_camera --seeds 1 --variants on   # the pass flight
+```
+
+The rangefinder is SITL's, from the default parameters (`RNGFND1_TYPE 1`): it reads the height above the flat ground and sees no bucket or target. On sim-time runs MAVROS starts with the sim's own plugin list, `sim/config/mavros_sim.yaml`: the flight's twelve plugins plus `optical_flow`, `vision_pose`, `vision_speed` and `distance_sensor`. Wall-time runs start MAVROS as in 2026.
+
+## GPS faults
+
+Two different things can be wrong with GPS in a scenario (SIM-04):
+
+- **The coordinates the mission is given are off.** `coordinate_error:` in the scenario (`{east_m, north_m}`, `{radius_m}` or `{max_radius_m}`) moves the target coordinates written into the mission's sequence when the run is built. The vehicle's own GPS is untouched.
+- **The vehicle's GPS misbehaves in flight.** `gps_events:` lists faults, each at `at_s` seconds after arming, in sim time. `sim/inject.py`, the one fault tool, runs beside the flight and sets SITL's simulated-GPS parameters at those times:
+
+```yaml
+gps_events:
+  - {at_s: 25.0, kind: glitch, north_m: 5.0, for_s: 10.0}   # the fix steps 5 m north, and back after 10 s
+  - {at_s: 40.0, kind: satellites, count: 5, for_s: 10.0}
+  - {at_s: 55.0, kind: dropout, for_s: 3.0}                 # also: noise (amplitude_m), jam, clear
+```
+
+Without `for_s` a fault stays until a `clear`. The injector asks the running SITL which parameter names it has (`SIM_GPS_GLITCH_X` in ArduPilot 4.6, `SIM_GPS1_GLTCH_X` later) and stops if it finds neither. It listens on a MAVLink port of its own (UDP 14553), which the sim opens only for runs with `gps_events`, so it can run beside a driver or the payload bridge. When the flight ends it puts every parameter back.
+
+The run folder gets `gps_events.jsonl` and `gps_events.json`, and the report a "GPS faults" row. For each glitch the injector watches the raw GPS fix: it must show the step, to within 0.5 m, inside a second. A run whose events were not all made, or whose glitch did not show, is INVALID: it is not counted as a flight with faults.
+
+```bash
+sim/run_scenarios.sh hover/gps_glitch --seeds 1 --variants off   # the pass flight
+```

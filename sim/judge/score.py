@@ -41,7 +41,20 @@ MISSIONS = {
     ),
     "drop": (
         missions.judge_drop,
-        {"max_points": 14.0, "points_per_metre": 1.0, "min_height_m": SIX_FEET_M, "low_release_penalty": 6.0, "low_flight_penalty": 6.0},
+        {
+            "max_points": 14.0,
+            "points_per_metre": 1.0,
+            "min_height_m": SIX_FEET_M,
+            "low_release_penalty": 6.0,
+            "low_flight_penalty": 6.0,
+            # Gate G1's hold, not a rule of the competition: set hold_height_m and the details
+            # gain the vehicle's true distance from the target while it held there before the release.
+            "hold_height_m": None,
+            "hold_band_m": 0.5,
+            "hold_settle_s": 2.0,
+            "hold_min_s": 10.0,
+            "hold_point_body_m": None,  # [forward, left] of the vehicle's centre: judge the hold at the payload's release point
+        },
     ),
     "delivery": (
         missions.judge_delivery,
@@ -50,6 +63,11 @@ MISSIONS = {
     "recovery": (
         missions.judge_recovery,
         {"max_points": 16.0, "points_per_metre": 1.0, "lift_height_m": 0.5, "max_release_height_m": SIX_FEET_M, "return_point": "takeoff"},
+    ),
+    # Not a competition mission: the flight SIM-03's wind is checked on.
+    "hover": (
+        missions.judge_hover,
+        {"max_drift_m": 3.0, "min_height_m": 2.0, "min_hold_s": 20.0, "autonomy_bonus_fraction": 0.0},
     ),
     # Not a competition mission: the SIM-02 pass line, scored from true positions.
     "geofence": (

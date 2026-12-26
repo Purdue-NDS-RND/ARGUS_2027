@@ -44,13 +44,14 @@ sys.path[:0] = [str(SIM_DIR), str(REPO / "src" / "drone_utils")]
 import site_file  # noqa: E402
 from drone_utils import sdf_objects  # noqa: E402  (no ROS imports: used from the source tree)
 from judge import MISSIONS, default_settings  # noqa: E402
+import payload_bridge  # noqa: E402
 from judge.geometry import point_in_polygon  # noqa: E402
 from target_placement import latlon_for  # noqa: E402
 
 if __package__ in (None, ""):
-    from scenario.spec import SENSOR_PROFILES, BuildError, Scenario, load_scenario  # noqa: E402
+    from scenario.spec import MIN_REAL_TIME_FACTOR, SENSOR_PROFILES, BuildError, Scenario, load_scenario  # noqa: E402
 else:
-    from .spec import SENSOR_PROFILES, BuildError, Scenario, load_scenario  # noqa: E402
+    from .spec import MIN_REAL_TIME_FACTOR, SENSOR_PROFILES, BuildError, Scenario, load_scenario  # noqa: E402
 
 CONFIG_DIR = REPO / "src" / "drone_mission_demo" / "config"
 LAUNCH_DIR = REPO / "src" / "drone_mission_demo" / "launch"
@@ -58,6 +59,9 @@ SITES_DIR = SIM_DIR / "sites"
 BASE_WORLD = SIM_DIR / "worlds" / "argus_runway.sdf"
 RUNS_DIR = SIM_DIR / ".state" / "runs"
 FALLBACK_LAUNCH = "multi_mission_demo.launch.py"
+# Nodes the demo launches start only on a launch argument of their own name, which a scenario gives by turning
+# the node's flag of the same name on: `node_flags: {ring_fit: {ring_fit: true}}`.
+FLAG_STARTED_NODES = ("ring_fit",)
 
 # Height of the surface an object stands on when it is placed on top of another.
 SURFACE_HEIGHT_M = {"x_mat": 0.03, "bullseye": 0.04, "marker": 0.02}
@@ -104,7 +108,10 @@ def place_objects(scenario: Scenario, site: site_file.Site, seed: int) -> list[d
         if item["kind"] == "marker":
             entry.setdefault("digit", None)
             entry.setdefault("size_m", 0.6 if entry["digit"] is not None else 1.2)
-        if "on_top_of" in item:
+        if item.get("carried") is True:
+            # Hanging under the vehicle where it stands: placed by `carry` once the vehicle's pose is known.
+            entry["e"], entry["n"] = site.takeoff
+        elif "on_top_of" in item:
             support = placed.get(item["on_top_of"])
             if support is None:
                 raise BuildError(f"object '{name}' is on top of '{item['on_top_of']}', which is not an object listed before it")
@@ -173,20 +180,92 @@ def _object_sdf(item: dict) -> str:
         raise BuildError(f"object '{name}': {error}") from error
 
 
-def _embedded_model(item: dict) -> str:
-    """The object's model as a child of <world>, with its pose. Heading is a compass heading."""
+# A carried payload hangs from the vehicle by a Gazebo detachable joint to the camera link, which is the vehicle
+# model's own link (a joint's link is found by name among a model's direct links). Where it hangs, in the body's
+# frame (forward, left, up from the body's origin, to the box's centre): beside the camera, between the legs, clear
+# of the ground when the vehicle stands and out of the camera's view.
+CARRY_LINK = "downcam_link"
+CARRY_OFFSET_BODY_M = (0.0, 0.13, -0.12)
+CARRY_MAX_SIZE_M = (0.20, 0.10, 0.10)  # larger than this and it shows in the camera's image, touches a leg or the ground
+_VEHICLE_INCLUDE_POSE = re.compile(r'<uri>model://(\w+)</uri>\s*<pose degrees="true">\s*(\S+)\s+(\S+)\s+(\S+)\s+\S+\s+\S+\s+(\S+)\s*</pose>')
+
+
+def vehicle_pose(world_sdf: str, model: str) -> tuple[float, float, float, float]:
+    """(x, y, z, yaw in degrees) of the vehicle's include in a world."""
+    for match in _VEHICLE_INCLUDE_POSE.finditer(world_sdf):
+        if match.group(1) == model:
+            return tuple(float(match.group(index)) for index in (2, 3, 4, 5))
+    raise BuildError(f"the base world has no <include> of model://{model} with a pose in degrees")
+
+
+def carry(item: dict, vehicle: tuple[float, float, float, float]) -> dict:
+    """A carried payload's object with its pose under the vehicle: `e`, `n`, `up` of the box's base, and its heading."""
+    size = item.get("size_m", (0.15, 0.15, 0.10))
+    size = (size, size, size) if isinstance(size, (int, float)) else tuple(float(value) for value in size)
+    if any(side > limit + 1.0e-9 for side, limit in zip(size, CARRY_MAX_SIZE_M)):
+        raise BuildError(
+            f"object '{item['name']}': a carried payload can be at most {CARRY_MAX_SIZE_M[0]} x {CARRY_MAX_SIZE_M[1]} x {CARRY_MAX_SIZE_M[2]} m "
+            f"(it hangs between the camera's view and the legs); this one is {size[0]} x {size[1]} x {size[2]} m"
+        )
+    x, y, z, yaw_deg = vehicle
+    yaw = math.radians(yaw_deg)
+    forward, left, up = CARRY_OFFSET_BODY_M
+    placed = dict(item)
+    placed["size_m"] = list(size)
+    placed["e"] = x + forward * math.cos(yaw) - left * math.sin(yaw)
+    placed["n"] = y + forward * math.sin(yaw) + left * math.cos(yaw)
+    placed["up"] = z + up - size[2] / 2.0  # the model's origin is the bottom of the box
+    placed["yaw_rad"] = yaw
+    return placed
+
+
+def _joint_to_vehicle(name: str, vehicle_model: str) -> ET.Element:
+    """The detachable joint from a body to the vehicle, made and unmade on the body's own topics (sim/payload_bridge.py)."""
+    plugin = ET.Element("plugin", {"filename": "gz-sim-detachable-joint-system", "name": "gz::sim::systems::DetachableJoint"})
+    for tag, text in (
+        ("parent_link", "link"),
+        ("child_model", vehicle_model),
+        ("child_link", CARRY_LINK),
+        ("detach_topic", payload_bridge.joint_topic(name, "detach")),
+        ("attach_topic", payload_bridge.joint_topic(name, "attach")),
+    ):
+        ET.SubElement(plugin, tag).text = text
+    return plugin
+
+
+def _embedded_model(item: dict, vehicle_model: str | None = None) -> str:
+    """The object's model as a child of <world>, with its pose. Heading is a compass heading.
+
+    `vehicle_model` is given for a body that can hang from the vehicle (a
+    carried payload, the mission's bucket): its model then has the joint.
+    """
     model = ET.fromstring(_object_sdf(item)).find("model")
     pose = ET.Element("pose")
-    pose.text = f"{item['e']:.4f} {item['n']:.4f} {item['up']:.4f} 0 0 {math.radians(-item['heading_deg']):.6f}"
+    yaw = item["yaw_rad"] if "yaw_rad" in item else math.radians(-item["heading_deg"])
+    pose.text = f"{item['e']:.4f} {item['n']:.4f} {item['up']:.4f} 0 0 {yaw:.6f}"
     model.insert(0, pose)
+    if vehicle_model is not None:
+        model.append(_joint_to_vehicle(item["name"], vehicle_model))
     return "    " + ET.tostring(model, encoding="unicode") + "\n"
 
 
 _SUN_DIRECTION = re.compile(r'(<light type="directional" name="sun">.*?<direction>)[^<]*(</direction>)', re.DOTALL)
+# Every built run's SITL: flat ground. The rangefinder stays the default parameters' analog one (RNGFND1_TYPE 1),
+# which reads the height above that flat ground. SITL's own type 100, which FEATURES.md names, has no data with
+# the Gazebo backend (it takes ranges Gazebo would have to send) and fails the pre-arm check: tried under SIM-05.
+SITL_BASE_PARAMS = {"SIM_TERRAIN": 0}
+BASE_VEHICLE_MODEL = "iris_downcam"  # the vehicle the base world includes: the delivery profile's
 _VEHICLE_POSE = re.compile(r'<uri>model://iris_downcam</uri>\s*<pose degrees="true">\s*\S+\s+\S+\s+(\S+)')
 
 
-def build_world(base_sdf: str, site: site_file.Site, objects: list[dict], sun: dict | None) -> str:
+# Gazebo's system that applies a force to a body on request: what sim/wind.py blows through (SIM-03).
+WRENCH_SYSTEM = '    <plugin filename="gz-sim-apply-link-wrench-system" name="gz::sim::systems::ApplyLinkWrench"/>\n'
+
+
+def build_world(
+    base_sdf: str, site: site_file.Site, objects: list[dict], sun: dict | None, windy: bool = False, vehicle_model: str | None = None, hung: tuple = ()
+) -> str:
+    """The run's world. `hung` names the objects that can hang from the vehicle: their models get the joint to `vehicle_model`."""
     text = site_file.site_world(base_sdf, site)
     if sun is not None:  # otherwise the base world's light, as in the 2026 sim
         elevation, azimuth = math.radians(sun["elevation_deg"]), math.radians(sun["azimuth_deg"])
@@ -195,11 +274,16 @@ def build_world(base_sdf: str, site: site_file.Site, objects: list[dict], sun: d
         text, found = _SUN_DIRECTION.subn(lambda m: f"{m.group(1)}{direction[0]:.6f} {direction[1]:.6f} {direction[2]:.6f}{m.group(2)}", text, count=1)
         if not found:
             raise BuildError("the base world has no directional light named 'sun'")
-    models = "".join(_embedded_model(item) for item in objects)
+    if vehicle_model not in (None, BASE_VEHICLE_MODEL):  # another camera profile: the same Iris, standing where the base world stands it
+        if text.count(f"<uri>model://{BASE_VEHICLE_MODEL}</uri>") != 1:
+            raise BuildError(f"the base world does not include model://{BASE_VEHICLE_MODEL} exactly once")
+        text = text.replace(f"<uri>model://{BASE_VEHICLE_MODEL}</uri>", f"<uri>model://{vehicle_model}</uri>")
+    models = "".join(_embedded_model(item, vehicle_model if item["name"] in hung else None) for item in objects)
     head, closing, tail = text.rpartition("</world>")
     if not closing:
         raise BuildError("the base world has no </world>")
-    return f"{head}{models}  {closing}{tail}"
+    # Only a windy run's world gets the wrench system: a calm world is the base world, as before.
+    return f"{head}{models}{WRENCH_SYSTEM if windy else ''}  {closing}{tail}"
 
 
 def vehicle_ground_offset_m(base_sdf: str) -> float:
@@ -295,14 +379,18 @@ def _driver(scenario: Scenario, site_path: Path, run_dir: Path) -> dict | None:
     if scenario.driver is None:
         return None
     settings = {key: value for key, value in scenario.driver.items() if key != "tool"}
-    # fence_check talks MAVLink with pymavlink, which lives in the base image's user site.
-    command = ["env", "-u", "PYTHONNOUSERSITE", "python3", str(SIM_DIR / "fence_check.py"), "--site", str(site_path)]
-    command += ["--speed", str(float(settings.get("speed_mps", 5.0))), "--height", str(float(settings.get("height_m", 15.0)))]
-    command += ["--out", str(run_dir / "fence_check.json")]
-    return {"tool": scenario.driver["tool"], "command": command}
+    tool = scenario.driver["tool"]
+    # The drivers talk MAVLink with pymavlink, which lives in the base image's user site.
+    command = ["env", "-u", "PYTHONNOUSERSITE", "python3", str(SIM_DIR / f"{tool}.py"), "--site", str(site_path)]
+    if tool == "hover":
+        command += ["--height", str(float(settings.get("height_m", 10.0))), "--hold", str(float(settings.get("hold_s", 40.0)))]
+    else:
+        command += ["--speed", str(float(settings.get("speed_mps", 5.0))), "--height", str(float(settings.get("height_m", 15.0)))]
+    command += ["--out", str(run_dir / f"{tool}.json")]
+    return {"tool": tool, "command": command}
 
 
-def build_run(scenario_path, out_dir=None, seed: int | None = None, variant: str = "off", dry_run: bool = False) -> Path:
+def build_run(scenario_path, out_dir=None, seed: int | None = None, variant: str = "off", dry_run: bool = False, record: bool = False) -> Path:
     import yaml
 
     if variant not in ("off", "on"):
@@ -343,11 +431,27 @@ def build_run(scenario_path, out_dir=None, seed: int | None = None, variant: str
         sequence, route, mission_truth, error = build_sequence(scenario, shipped_sequence, objects, site, seed, flags_on, run_dir)
         params = build_params(scenario, shipped_params, flags_on)
     base_world = BASE_WORLD.read_text()
-    world = build_world(base_world, site, objects, scenario.sun)
+    wind = scenario.wind or {}
+    windy = bool(wind.get("mean_mps") or wind.get("gust_mps") or wind.get("discrete_gust_mps"))
     profile = SENSOR_PROFILES[scenario.sensor_profile]
+    # A carried payload hangs under the vehicle where the base world stands it; it and the mission's bucket get
+    # a detachable joint to the vehicle, which sim/payload_bridge.py makes and unmakes from the servo outputs.
+    carried = [item["name"] for item in objects if item.get("carried") is True]
+    if len(carried) > 1 or (carried and carried[0] != scenario.payload):
+        raise BuildError(f"{scenario.path}: one payload can be carried, and it is the scenario's 'payload' ({', '.join(carried)} are marked carried)")
+    if carried:
+        stood = vehicle_pose(base_world, BASE_VEHICLE_MODEL)
+        objects = [carry(item, stood) if item["name"] == carried[0] else item for item in objects]
+    hung = tuple(name for name in (carried[0] if carried else None, scenario.bucket) if name)
+    world = build_world(base_world, site, objects, scenario.sun, windy, profile["model"], hung)
+    bridge = None
+    if hung:
+        if scenario.driver is not None:
+            raise BuildError(f"{scenario.path}: a driver flies over the sim's tools port, which the payload bridge needs: no carried payload or bucket in a driver scenario")
+        bridge = {"carried": carried[0] if carried else None, "bucket": scenario.bucket, "capture_half_width_m": payload_bridge.CAPTURE_HALF_WIDTH_M}
 
     truth = {**site_file.truth_block(site), **mission_truth, "scenario": scenario.name}
-    truth["objects"] = [{key: value for key, value in item.items() if key != "up"} for item in objects]
+    truth["objects"] = [{key: value for key, value in item.items() if key not in ("up", "yaw_rad")} for item in objects]
     truth["markers"] = [
         {"name": item["name"], "id": item["digit"], "e": item["e"], "n": item["n"]}
         for item in objects
@@ -365,6 +469,11 @@ def build_run(scenario_path, out_dir=None, seed: int | None = None, variant: str
     launch_arguments = {"sequence": str(run_dir / "sequence.yaml"), "params": str(run_dir / "params.yaml")}
     if sim_time:
         launch_arguments["use_sim_time"] = "true"
+    if flags_on:
+        # A node that exists only for its flag is not in the 2026 launch: the launch starts it when asked to.
+        for node in FLAG_STARTED_NODES:
+            if (scenario.node_flags.get(node) or {}).get(node) is True:
+                launch_arguments[node] = "true"
     manifest = {
         "name": scenario.name,
         "mission": scenario.mission,
@@ -376,6 +485,8 @@ def build_run(scenario_path, out_dir=None, seed: int | None = None, variant: str
         "flags": dict(scenario.flags) if flags_on else {},
         "node_flags": copy.deepcopy(scenario.node_flags) if flags_on else {},
         "sim_time": sim_time,
+        "record": bool(record),  # true: the flight's topics are recorded for replay (sim/replay/record_run.py)
+        "payload_bridge": bridge,  # what sim/payload_bridge.py lets go and takes hold of; None when there is nothing
         "timeout_s": scenario.timeout_s,
         "launch": None
         if launch is None
@@ -385,7 +496,19 @@ def build_run(scenario_path, out_dir=None, seed: int | None = None, variant: str
             "arguments": launch_arguments,
         },
         "driver": _driver(scenario, site_path, run_dir),
-        "vehicle": {"model": profile["model"], "bridge": str(run_dir / "bridge.yaml"), "sensor_profile": scenario.sensor_profile},
+        "vehicle": {
+            "model": profile["model"],
+            "bridge": str(run_dir / "bridge.yaml"),
+            "sensor_profile": scenario.sensor_profile,
+            "mass_kg": profile["mass_kg"],
+            "cda_m2": profile["cda_m2"],
+            "min_rate_hz": profile["min_rate_hz"],  # the frame rate the sensor check holds this profile's camera to, or None
+            "min_real_time_factor": MIN_REAL_TIME_FACTOR if profile["min_rate_hz"] is not None else None,
+            "flow_camera": profile["flow_camera"],
+            "headless_only": profile["headless_only"],  # sim/container/start.sh refuses to open a window on it
+        },
+        "sensor_check": scenario.sensor_check,  # true: sim/sensor_check.py runs beside the flight, which must pass it
+        "truth_poses": scenario.truth_poses,  # true: sim/truth_poses.py publishes true poses during the flight
         "expected_missions": [str(entry.get("name")) for entry in root.get("missions", [])],
         "wind": scenario.wind,
         "gps_events": scenario.gps_events,
@@ -400,7 +523,8 @@ def build_run(scenario_path, out_dir=None, seed: int | None = None, variant: str
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "world.sdf").write_text(world)
     (run_dir / "bridge.yaml").write_text((SIM_DIR / profile["bridge"]).read_text())
-    sitl = {"SIM_TERRAIN": 0, **scenario.sitl_params}
+    # With something to let go or take hold of, the flight controller gets the sim's gripper and sprayer outputs.
+    sitl = {**SITL_BASE_PARAMS, **(payload_bridge.SITL_PARAMS if bridge else {}), **scenario.sitl_params}
     (run_dir / "sitl.parm").write_text("".join(f"{name} {value:g}\n" for name, value in sitl.items()))
     if sequence is not None:
         (run_dir / "sequence.yaml").write_text(header + yaml.safe_dump(sequence, sort_keys=False))
@@ -421,9 +545,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--variant", choices=("off", "on"), default="off", help="off: every flag false (2026); on: the scenario's flags")
     parser.add_argument("--out", type=Path, help="run folder (default: sim/.state/runs/<mission>-<name>-s<seed>-<variant>)")
     parser.add_argument("--dry-run", action="store_true", help="check the scenario and print the run folder, write nothing")
+    parser.add_argument("--record", action="store_true", help="record the flight's topics into <run folder>/bag for replay (SIM-09)")
     args = parser.parse_args(argv)
     try:
-        run_dir = build_run(args.scenario, args.out, seed=args.seed, variant=args.variant, dry_run=args.dry_run)
+        run_dir = build_run(args.scenario, args.out, seed=args.seed, variant=args.variant, dry_run=args.dry_run, record=args.record)
     except BuildError as error:
         print(f"scenario: {error}", file=sys.stderr)
         return 2

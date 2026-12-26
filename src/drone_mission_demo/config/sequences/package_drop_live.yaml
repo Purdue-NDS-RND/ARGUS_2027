@@ -2,8 +2,15 @@ mission_sequence:
     on_failure: abort_and_rtl # Abort the remaining sequence and request RTL on failure.
     features: # Mission feature flags; a missing flag means false.
         use_frame_time_pose: false # Keep 5 s of pose history in the executor (pose_buffer.py).
+        use_target_estimator: false # Run the target estimator in the executor (target_estimator.py). Needs use_frame_time_pose.
         enforce_safety_limits: false # Refuse to start if a configured height breaks a rule limit (safety_limits.py).
         time_health_guard: false # Treat a stale pose, a stale frame or a time-sync jump as no target: hold, no descent (time_health.py).
+        use_height_estimator: false # Height above ground from the rangefinder, the barometer otherwise, with its source (height_estimator.py). Needs use_frame_time_pose.
+        centre_on_estimator: false # Drop and delivery centre the payload on the estimator's bullseye track, not the raw detection (centring.py). Needs use_target_estimator.
+        centring_retune: false # Centring uses the 2027 controller: soft deadband, Kp 0.6, speed cap by height, slew limit (centring_controller.py). Needs centre_on_estimator.
+        use_ring_fit: false # The estimator also takes the near-field ring fit's bullseye centres, /perception/ring_fit/detections (ring_fit.py). Needs use_target_estimator.
+        smart_reacquire: false # A lost target is looked for from the height that shows three sigma of its track plus 2.5 m, over its last estimate, for up to 10 s (reacquire.py, CEN-06). Needs use_target_estimator, centre_on_estimator.
+        drop_release_gates: false # The drop descends on the estimator to its release height and lets go when the release gates hold (release_gates.py, drop_final_align.py). Needs centre_on_estimator.
     missions:
         - type: takeoff # Mission type registered in the mission framework.
           name: takeoff # Human-readable mission instance name for logs.

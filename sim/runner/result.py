@@ -26,7 +26,19 @@ SIM_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SIM_DIR))
 
 from judge.record import Record  # noqa: E402
+from estimator_check import read_estimator_check, summary_lines as estimator_summary_lines  # noqa: E402
+from estimator_check import wanted as estimator_check_wanted  # noqa: E402
+from height_check import read_height_check, summary_lines as height_summary_lines  # noqa: E402
+from height_check import wanted as height_check_wanted  # noqa: E402
+from payload_bridge import read_bridge  # noqa: E402
+from inject import read_gps_events, summary_line as gps_line  # noqa: E402
+from inject import wanted as gps_events_wanted  # noqa: E402
+from sensor_check import read_sensor_check, summary_lines as sensor_lines  # noqa: E402
+from sensor_check import wanted as sensor_check_wanted  # noqa: E402
+from payload_bridge import wanted as bridge_wanted  # noqa: E402
 from projection_check import read_projection_check  # noqa: E402
+from wind import read_wind, tilt_problem  # noqa: E402
+from wind import wanted as wind_wanted  # noqa: E402
 from projection_check import wanted as projection_check_wanted  # noqa: E402
 from rate_check import read_rate_check  # noqa: E402
 from time_check import read_time_check  # noqa: E402
@@ -66,6 +78,10 @@ def headline(score: dict) -> str:
         elapsed = details.get("elapsed_s")
         passed = f"{details.get('hit', 0)} of {details.get('of', 0)} waypoints"
         return passed if elapsed is None else f"{elapsed:.1f} s, {passed}"
+    if mission == "hover":
+        if details.get("max_drift_m") is None:
+            return "never airborne"
+        return f"held within {details['max_drift_m']:.2f} m for {details.get('held_s', 0.0):.0f} s"
     if mission == "geofence":
         if not details.get("passed"):
             return "fence not held"
@@ -98,6 +114,12 @@ def run_result(run_dir: Path) -> dict:
         "time_check": None,
         "rate_check": None,
         "projection_check": None,
+        "estimator_check": None,
+        "height_check": None,
+        "wind": None,
+        "payload_bridge": None,
+        "sensor_check": None,
+        "gps_events": None,
         "flight_s": None,
         "notes": [],
         "fence_breaches": [],
@@ -118,12 +140,14 @@ def run_result(run_dir: Path) -> dict:
         )
 
     trace = run_dir / "trace.jsonl"
+    commanded_real_release = False  # the mission said it was letting the payload go for real (not a fake drop)
     if trace.is_file():
         try:
             record = Record.load(trace)
         except ValueError as error:
             result["reason"] = f"the trace could not be read: {error}"
             return result
+        commanded_real_release = any(item.get("fake") is False for item in record.events_of("release"))
         armed = record.events_of("armed")
         if armed:
             t_arm = armed[0]["t"]
@@ -141,6 +165,33 @@ def run_result(run_dir: Path) -> dict:
     if projection_wanted:
         result["projection_check"] = read_projection_check(run_dir)
     projection_check = result["projection_check"]
+    estimator_wanted = estimator_check_wanted(manifest)
+    if estimator_wanted:
+        result["estimator_check"] = read_estimator_check(run_dir)
+    estimator_check = result["estimator_check"]
+    height_wanted = height_check_wanted(manifest)
+    if height_wanted:
+        result["height_check"] = read_height_check(run_dir)
+    height_check = result["height_check"]
+
+    bridged = bridge_wanted(manifest)
+    if bridged:
+        result["payload_bridge"] = read_bridge(run_dir)
+    bridge = result["payload_bridge"]
+    faulted = gps_events_wanted(manifest)
+    if faulted:
+        result["gps_events"] = read_gps_events(run_dir)
+    faults = result["gps_events"]
+    sensors_wanted = sensor_check_wanted(manifest)
+    if sensors_wanted:
+        result["sensor_check"] = read_sensor_check(run_dir)
+    sensors = result["sensor_check"]
+    min_rtf = (manifest.get("vehicle") or {}).get("min_real_time_factor") if sensors_wanted else None
+    windy = wind_wanted(manifest)
+    if windy:
+        result["wind"] = read_wind(run_dir)
+    wind = result["wind"]
+    hover_test = ((manifest.get("driver") or {}).get("tool") == "hover") and windy
 
     outcome = (flight or {}).get("outcome")
     rtf = result["real_time_factor"]
@@ -156,6 +207,24 @@ def run_result(run_dir: Path) -> dict:
         result.update(status="TIMEOUT", reason=f"the flight did not end within {manifest.get('timeout_s')} s of sim time")
     elif outcome != "DONE":
         result["reason"] = f"the flight script reported '{outcome}'"
+    elif bridged and (bridge is None or not bridge.get("servo_messages")):
+        result.update(status="INVALID", reason="the scenario has a payload or a bucket on a joint but the run left no record that the payload bridge heard the servo outputs (payload_bridge.json)")
+    elif bridged and bridge.get("carried") and commanded_real_release and not bridge.get("released"):
+        result.update(status="FAIL", reason=f"the mission commanded a release but the payload bridge never let {bridge['carried']} go: no servo output arrived at a release value")
+    elif faulted and faults is None:
+        result.update(status="INVALID", reason="the scenario has GPS events but the run left no record that they were injected (gps_events.json): it may have been flown without them")
+    elif faulted and not faults["passed"]:
+        result.update(status="INVALID", reason="the scenario's GPS events were not all injected: " + "; ".join(faults.get("problems") or ["no reason given"]))
+    elif sensors_wanted and sensors is None:
+        result.update(status="INVALID", reason="the scenario asks for the sensor check but the run left none (sensor_check.json)")
+    elif sensors_wanted and not sensors["passed"]:
+        result.update(status="FAIL", reason="the sensor check failed: " + "; ".join(sensors.get("problems") or ["no reason given"]))
+    elif min_rtf is not None and (rtf is None or rtf < min_rtf):
+        result.update(status="FAIL", reason=f"the real-time factor was {'unknown' if rtf is None else format(rtf, '.2f')} (at least {min_rtf} needed with this camera profile)")
+    elif windy and (wind is None or not wind["passed"]):
+        result.update(status="INVALID", reason="the scenario has wind but the run left no record that it blew (wind.json): it may have been flown calm")
+    elif hover_test and tilt_problem(wind):
+        result.update(status="FAIL", reason="the wind missed its pass line: " + tilt_problem(wind))
     elif result["sim_time"] and time_check is None:
         result.update(status="INVALID", reason="the run was on sim time but left no time check (time_check.json), so nothing shows its nodes shared one clock")
     elif result["sim_time"] and not time_check["passed"]:
@@ -171,6 +240,16 @@ def run_result(run_dir: Path) -> dict:
     elif projection_wanted and not projection_check["passed"]:
         problems = projection_check.get("problems") or ["no reason given"]
         result.update(status="FAIL", reason="projection v2 missed its pass line: " + "; ".join(problems))
+    elif estimator_wanted and estimator_check is None:
+        result.update(status="INVALID", reason="the run had use_target_estimator on but left no estimator check (estimator_check.json), so nothing shows where the estimator put the target")
+    elif estimator_wanted and not estimator_check["passed"]:
+        problems = estimator_check.get("problems") or ["no reason given"]
+        result.update(status="FAIL", reason="the target estimator missed a pass line: " + "; ".join(problems))
+    elif height_wanted and height_check is None:
+        result.update(status="INVALID", reason="the run had use_height_estimator on but left no height check (height_check.json), so nothing shows what the height estimator said")
+    elif height_wanted and not height_check["passed"]:
+        problems = height_check.get("problems") or ["no reason given"]
+        result.update(status="FAIL", reason="the height estimator missed its pass line: " + "; ".join(problems))
     elif result["sim_time"]:
         result["status"] = "OK"
     elif rtf is None:
@@ -216,7 +295,73 @@ def _projection_check_rows(result: dict) -> list[str]:
     latest = check.get("at_15_m_with_the_latest_pose")
     if latest:
         row += f"; with the latest pose instead, p95 {latest['p95_m']:.2f} m"
+    partly = check.get("at_15_m_target_partly_out_of_view")
+    if partly:
+        row += f"; not judged: {partly['count']} detections with the target partly out of the picture (up to {partly['max_m']:.2f} m off)"
     return [row + " |"]
+
+
+def _estimator_check_rows(result: dict) -> list[str]:
+    """Report rows for a run with use_target_estimator on: the estimator's bullseye track against the truth, one row per pass line."""
+    check = result.get("estimator_check")
+    if check is None:
+        return []
+    return [f"| Estimator's bullseye track against the truth | {line} |" for line in estimator_summary_lines(check)]
+
+
+def _height_check_rows(result: dict) -> list[str]:
+    """Report rows for a run with use_height_estimator on: the estimator's height and its source against the true height."""
+    check = result.get("height_check")
+    if check is None:
+        return []
+    return [f"| Height estimator against the true height | {line} |" for line in height_summary_lines(check)]
+
+
+def _wind_rows(result: dict) -> list[str]:
+    """Report rows for a windy run: what the wind was, and the hover's tilt against atan(F / mg) when there was a hover."""
+    wind = result.get("wind")
+    if wind is None:
+        return []
+    speed = wind.get("wind_speed_mps")
+    if not speed:
+        return ["| Wind | none recorded |"]
+    settings = wind.get("settings") or {}
+    rows = [f"| Wind | mean {speed['mean']:.1f} m/s, {speed['min']:.1f} to {speed['max']:.1f} m/s, from {settings.get('direction_deg', 0.0):g} degrees, over {wind['updates']} updates |"]
+    hover = wind.get("hover")
+    if hover:
+        verdict = "PASS" if hover["within_tolerance"] else "FAIL"
+        rows.append(
+            f"| Hover tilt in the wind | {verdict}: {hover['mean_tilt_deg']:.2f} degrees against atan(F / mg) = {hover['expected_tilt_deg']:.2f} degrees "
+            f"(force {hover['mean_force_n']:.2f} N, mass {hover['mass_kg']:.3f} kg, limit 20%) |"
+        )
+    return rows
+
+
+def _gps_rows(result: dict) -> list[str]:
+    """Report row for a run with GPS events: what was injected and whether the raw fix showed it."""
+    report = result.get("gps_events")
+    return [] if report is None else [f"| GPS faults | {gps_line(report)} |"]
+
+
+def _sensor_rows(result: dict) -> list[str]:
+    """Report rows for a run with the sensor check: the camera's rate and the rangefinder against the truth."""
+    report = result.get("sensor_check")
+    if report is None:
+        return []
+    return [f"| Sensors | {line} |" for line in sensor_lines(report)]
+
+
+def _payload_rows(result: dict) -> list[str]:
+    """Report rows for a run with a carried payload or a bucket: what the payload bridge did."""
+    bridge = result.get("payload_bridge")
+    if bridge is None:
+        return []
+    parts = []
+    if bridge.get("carried"):
+        parts.append(f"{bridge['carried']} {'released' if bridge.get('released') else 'not released'}")
+    if bridge.get("bucket"):
+        parts.append(f"{bridge['bucket']}: {bridge.get('grabs', 0)} grab(s), {bridge.get('grab_misses', 0)} miss(es){', still held' if bridge.get('holding') else ''}")
+    return [f"| Payload bridge | {'; '.join(parts) or 'nothing to do'} ({bridge.get('servo_messages', 0)} servo messages heard) |"]
 
 
 def render_report(result: dict) -> str:
@@ -236,6 +381,12 @@ def render_report(result: dict) -> str:
         f"| Real-time factor while armed | {_number(result['real_time_factor'])} |",
         *_time_check_rows(result),
         *_projection_check_rows(result),
+        *_estimator_check_rows(result),
+        *_height_check_rows(result),
+        *_wind_rows(result),
+        *_payload_rows(result),
+        *_sensor_rows(result),
+        *_gps_rows(result),
         f"| Fence breaches (true position) | {len(result['fence_breaches'])} |",
         f"| Failsafes | {len(result['failsafes'])} |",
         f"| Human input during the flight | {len(result['human_inputs'])} |",
@@ -275,7 +426,8 @@ def suite_table(results: list[dict]) -> str:
     counts: dict[str, int] = {}
     for result in results:
         counts[result["status"]] = counts.get(result["status"], 0) + 1
-    order = ["OK", "INVALID", "TIMEOUT", "NEVER_ARMED", "ERROR"]
+    order = ["OK", "FAIL", "INVALID", "TIMEOUT", "NEVER_ARMED", "ERROR"]
+    order += sorted(set(counts) - set(order))  # a status this list has not heard of is still counted
     summary = ", ".join(f"{counts[status]} {status}" for status in order if status in counts)
     lines += ["", f"{len(results)} runs: {summary}"]
     return "\n".join(lines) + "\n"
