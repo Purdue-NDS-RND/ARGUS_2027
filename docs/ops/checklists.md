@@ -12,6 +12,7 @@ Read aloud, one line at a time, by the operator; the safety pilot answers. A lin
 - [ ] `platform/jetson/fallback.sh --check` says `CHECKLIST: 3 of 3 ok`: the 2026 fallback is ready.
 - [ ] The ground laptop's clock is serving, and the companion follows it.
 - [ ] Transmitter: the mode switch is where the safety pilot expects, the failsafe is set on the receiver.
+- [ ] The mode switch is read out position by position from the ground station and written on the day's sheet: which one holds position and height, which one needs no position estimate, which one is RTL.
 
 ## Before each flight: by hand
 
@@ -52,7 +53,7 @@ An override (`--override "<reason>"`) is the lead's decision and is written with
 
 ## After each flight
 
-- [ ] Disarmed, props stopped, before anybody walks out.
+- [ ] Disarmed, props stopped, the launch stopped, before anybody walks out.
 - [ ] The flight controller's log is pulled: `python3 tools/dataflash_pull.py --fc-url <link> --out <log folder>/<attempt>/dataflash`.
 - [ ] The attempt is bundled: `python3 tools/bundle_attempt.py --slot <n> --mission <mission> --from-run <log folder>/<attempt>`, and it says `COMPLETE`.
 - [ ] `python3 tools/post_flight.py attempts/<attempt>` is run; `NO HUMAN INPUT FOUND` is read out, or the findings are.

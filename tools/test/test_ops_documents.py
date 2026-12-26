@@ -158,7 +158,7 @@ def test_what_the_documents_name_is_in_the_repo():
     assert 'get_parameter("abort_rtl_mode")' in executor and "`abort_rtl_mode`" in emergency
     assert "with `continue_to_next` the executor flies the sequence's next mission" in emergency and "failure_policy: continue_to_next" in (REPO / "src/drone_mission_demo/config/sequences/package_delivery_live.yaml").read_text()
     limits_doc = (REPO / "src/drone_mission_core/drone_mission_core/safety_limits.py").read_text()
-    assert "The June 2026 missions" in limits_doc and "do not import this module" in limits_doc and "the June 2026 missions (every flag off, the profile `comp_2026`) have no such limit" in emergency
+    assert "The June 2026 missions" in limits_doc and "do not import this module" in limits_doc and "The drop and the delivery, 2026's and 2027's, do not read the flight boundary" in emergency
     # The margin the document quotes is the one every 2027 mission module uses (two of them keep their own constant).
     for module in ("gps_route.py", "recovery_flight.py", "safety_limits.py"):
         source = (REPO / "src/drone_mission_core/drone_mission_core" / module).read_text()
@@ -170,6 +170,92 @@ def test_what_the_documents_name_is_in_the_repo():
     assert "takeover_latch: false" in sequence and "actuation_lock: false" in sequence
     for profile in re.findall(r"profile `([a-z0-9_]+)`", made["sop.md"]):
         assert (REPO / "profiles" / f"{profile}.yaml").is_file(), profile
+
+
+def rows_of(text):
+    """The emergency table: {situation: (safety pilot, operator, spotter)}."""
+    table = text[text.index("| Situation |") : text.index("After any of these")]
+    cells = [[cell.strip() for cell in line.strip("|").split(" | ")] for line in table.splitlines() if line.startswith("| ")][2:]
+    assert all(len(row) == 4 for row in cells)
+    return {row[0]: tuple(row[1:]) for row in cells}
+
+
+def row(rows, start):
+    (found,) = [cells for situation, cells in rows.items() if situation.startswith(start)]
+    return found
+
+
+def test_with_the_latch_off_the_operator_stops_the_launch_at_every_takeover_and_every_failsafe():
+    """The landing review: "any mode switch takes the aircraft from the stack" is false with takeover_latch off, the default.
+
+    What the missions still do then: src/drone_mission_demo/test/test_after_a_takeover.py.
+    """
+    text = od.emergency_procedures(od.baseline())
+    rows = rows_of(text)
+    for start in ("The aircraft does something nobody expects", "It heads for the boundary", "Fence breached", "Ground station lost", "Transmitter lost", "Battery low", "Position estimate lost",
+                  "The companion computer, MAVROS or the executor stops", "A person or a vehicle", "Payload or bucket hung up"):  # fmt: skip
+        assert "stops the launch at once" in row(rows, start)[1].lower(), start
+    # Every failsafe the flight controller has is one of those rows: a new one must get its own.
+    assert {name["what"] for name in od.failsafes(od.baseline())} == {"Fence breached", "Battery low", "Battery critical", "Transmitter lost", "Ground station lost", "Position estimate lost (EKF)"}
+    assert "at every takeover (the pilot switches first) and every failsafe, without waiting to be asked: until then" in text and "can ask for a mode over the pilot's" in text
+    # The stack may still be about to launch: the take-off service asks for GUIDED, arms and takes off on its own timer.
+    takeoff = (REPO / "src/drone_utils/drone_utils/simple_takeoff_service.py").read_text()
+    assert "self._request_arm(True)" in takeoff and "a take-off still pending arms and launches by itself: nobody walks up to the aircraft" in text
+    # The safety pilot looks at no screen in flight (the SOP): with a dead terminal somebody else reads the mode.
+    assert "the operator calls every mode change" in text and "Looks at a screen in flight" in od.sop(od.baseline())
+    assert "on the safety pilot's word |" not in text and "takes the aircraft from the stack" not in text
+    # How the operator knows the latch is on is what go prints.
+    assert "`mission flags:`" in text and "; mission flags: {" in (REPO / "tools/go.py").read_text()
+
+
+def test_a_release_is_still_possible_until_the_launch_is_stopped():
+    note = od.gripper_note(od.baseline())
+    assert "until the launch is stopped" in note and "can still command a release" in note and "comes down with the aircraft" not in note
+
+
+def test_modes_are_named_by_what_they_do_with_the_2026_switch_read_from_its_parameter_file():
+    settings = preflight.read_param_file(REPO / "platform/fcu/comp_2026.param")
+    assert od.switch_modes(settings) == ["STABILIZE", "POSHOLD", "RTL"]
+    with pytest.raises(od.DocumentError, match="FLTMODE1 is 99"):
+        od.switch_modes({**settings, "FLTMODE1": 99.0})
+    # The 2027 baseline does not set the switch: the documents must not say what is on it.
+    assert not [name for name in od.baseline() if re.fullmatch(r"FLTMODE\d", name)]
+    rows = rows_of(od.emergency_procedures(od.baseline()))
+    first, estimate = row(rows, "The aircraft does something nobody expects")[0], row(rows, "Position estimate lost")[0]
+    assert "holds position and height" in first and "POSHOLD on the April 2026 switch" in first and "LOITER" not in first
+    assert "needs no position estimate" in estimate and "STABILIZE on the April 2026 switch" in estimate and "ALT_HOLD" not in estimate
+    # A procedure that names a mode the 2026 switch did not have is not written.
+    with pytest.raises(od.DocumentError, match="POSHOLD is not on"):
+        od.emergency_procedures(od.baseline(), {**settings, "FLTMODE4": 0.0, "FLTMODE5": 0.0})
+    start = od.checklists().split("## Before each flight: by hand")[0]
+    assert "read out position by position" in start and "written on the day's sheet" in start
+    # Nobody walks out to an aircraft whose stack is still running: the take-off service arms it by itself.
+    assert "Disarmed, props stopped, the launch stopped, before anybody walks out" in od.checklists()
+
+
+def test_the_drop_and_the_delivery_do_not_read_the_flight_boundary():
+    missions = REPO / "src/drone_mission_demo/drone_mission_demo/missions"
+    readers = {path.name for path in missions.glob("*.py") if '"flight_boundary"' in path.read_text()}
+    assert readers == {"gps_route_2027.py", "search_pattern_mission.py", "package_recovery_mission.py"}
+    text = od.emergency_procedures(od.baseline())
+    assert "do not read the flight boundary: only the flight controller's fence holds them" in text
+    assert "The survey and the recovery keep that margin themselves" in text and "the 2027 route code only for the points it adds or reorders, the 2026 route not at all" in text
+
+
+def test_the_companion_stopping_in_flight_has_a_row_and_it_is_the_flight_controllers_readme():
+    rows = rows_of(od.emergency_procedures(od.baseline()))
+    (situation,) = [name for name in rows if name.startswith("The companion computer, MAVROS or the executor stops")]
+    pilot, _operator, _spotter = rows[situation]
+    readme = " ".join((REPO / "platform/fcu/README.md").read_text().split())
+    assert "It is not part of the baseline file" in readme and "without the watchdog" in situation.lower() and "GUIDED" in situation and "no failsafe acts on the loss" in situation
+    assert "(the companion computer is not the ground station)" in readme
+    assert "see LOITER within two seconds" in readme and "LOITER within two seconds" in situation
+    assert "or is taking off" in readme and "time on the ground, are left alone" in readme and "not in a take-off or on the ground" in situation
+    assert "with the throttle stick at its middle" in readme 
+    assert "in LOITER a low stick brings it down" in pilot and "a stick resting low brings the vehicle down" in readme  # the watchdog's LOITER comes with no switch by the pilot
+    # The stick is every takeover's, not this row's alone: in STABILIZE it is the thrust itself.
+    preface = od.emergency_procedures(od.baseline()).split("## What the people do")[1].split("| Situation |")[0]
+    assert "Before any switch the throttle stick is at its middle" in preface and "move it to RTL, count one, and move it back; the operator then calls the mode" in preface and "Never go through STABILIZE" in preface
 
 
 def test_each_document_has_its_parts():

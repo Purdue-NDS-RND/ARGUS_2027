@@ -38,7 +38,7 @@ How the team flies a slot. The checklists (`checklists.md`) are the lines read a
    The preflight's checks, in order: `params`, `fence`, `gps`, `ekf`, `rangefinder`, `cameras`, `engine`, `timesync`, `disk`, `battery`, `profile`. Each is a line of the checklist.
    A flight that uses a trained model adds `--engine <file>`: without it the `engine` check compares nothing.
 3. On `GO` the aircraft arms and flies the sequence. From arming to disarming nobody touches the transmitter's sticks or the ground station: any input is found by the audit and loses the bonus.
-4. The safety pilot takes over at any doubt. A takeover is never wrong.
+4. The safety pilot takes over at any doubt. A takeover is never wrong. With `takeover_latch` off, the operator stops the launch (Ctrl-C) at once (`emergency_procedures.md`).
 5. After the landing: the "After each flight" checklist. The attempt's folder is the record.
 
 ## Between flights

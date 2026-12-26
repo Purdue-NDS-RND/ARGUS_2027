@@ -16,27 +16,32 @@ From the flight controller's baseline (`platform/fcu/argus_2027.param`), which t
 | Ground station lost | no heartbeat from it for 5 s | returns to the takeoff point (RTL); not while a person is flying it in LOITER, ALT_HOLD, STABILIZE or another pilot mode | `FS_GCS_ENABLE, FS_OPTIONS` |
 | Position estimate lost (EKF) | variance over 0.8 | lands where it is | `FS_EKF_ACTION` |
 
-No failsafe lets the payload or the bucket go (`FS_OPTIONS` bit 5 is clear): what is carried comes down with the aircraft.
+No failsafe lets the payload or the bucket go (`FS_OPTIONS` bit 5 is clear). With `takeover_latch` off the mission stack can still command a release, in any flight mode, until the launch is stopped.
 
 The mission stack adds its own:
 
 - **A mission that fails** ends by the failure policy its sequence gives it, as in 2026: `abort_and_rtl` (the default: the executor asks for its abort mode, the parameter `abort_rtl_mode`, RTL as shipped) or `continue_to_next` (the sequence goes on to its next mission; the shipped drop and delivery sequences use it). The recovery names its own abort mode: RTL while the gripper has never closed and there is a position to fly home on; a landing from the first close on, and whenever there is no pose, no GPS fix or GPS is not trusted.
-- **A takeover** (behind the flag `takeover_latch`): a flight mode the stack did not ask for stops the executor for good. It sends nothing and asks for nothing until a person re-arms it (`ros2 service call /mission_executor/rearm_autonomy std_srvs/srv/Trigger`) with the aircraft back in GUIDED.
+- **A takeover** (behind the flag `takeover_latch`, off by default): a flight mode the stack did not ask for stops the executor for good. It sends nothing and asks for nothing until a person re-arms it (`ros2 service call /mission_executor/rearm_autonomy std_srvs/srv/Trigger`) with the aircraft back in GUIDED.
 - **The actuation lock** (behind the flag `actuation_lock`): the gripper and the drop servo answer only to a release state (DROP_PAYLOAD, GROUND_DWELL, ENGAGE, SET_DOWN) whose gates hold.
 
 ## What the people do
 
+With `takeover_latch` off (the default, and always the 2026 behaviour) the operator **stops the launch** (Ctrl-C in its terminal) at every takeover (the pilot switches first) and every failsafe, without waiting to be asked: until then the next mission, or the `rtl` mission, can ask for a mode over the pilot's or the failsafe's. With it on (only if `go` printed it in `mission flags:`) the executor is out by itself and the operator sends nothing; in doubt, stop the launch. If the terminal is dead, say "cannot stop it": the operator calls every mode change from the ground station, and the safety pilot takes the aircraft again. Until the launch is stopped a take-off still pending arms and launches by itself: nobody walks up to the aircraft.
+
+Before any switch the throttle stick is at its middle: lower, the aircraft comes down, and in STABILIZE the stick is the thrust itself. If the switch already rests on the mode wanted, or the stack changes the mode, move it to RTL, count one, and move it back; the operator then calls the mode. Never go through STABILIZE.
+
 | Situation | Safety pilot | Operator | Spotter |
 | --- | --- | --- | --- |
-| The aircraft does something nobody expects | Switches to LOITER and flies it; lands when in doubt | Says "takeover" and sends nothing. With `takeover_latch` on the executor is out by itself; with it off (the 2026 behaviour) the operator stops the launch with Ctrl-C on the safety pilot's word | Keeps eyes on the aircraft, calls its position |
-| It heads for the boundary | Lets the fence act; takes over if it has not by the line | Reads the mode aloud | Calls the distance to the line |
-| Fence breached (the aircraft returns to the takeoff point (RTL), or lands) | Watches it do that; takes over only if it does not | Does not send a mode | Keeps its path clear |
-| Ground station lost (the aircraft returns to the takeoff point (RTL); not while a person is flying it in LOITER, ALT_HOLD, STABILIZE or another pilot mode) | Watches it do that; if already flying it by hand, keeps flying and lands | Does not restart anything in the air | Calls the aircraft's position |
-| Transmitter lost (the aircraft returns to the takeoff point (RTL)) | Says "no link"; cannot take over until it is back | Reads the mode aloud | Keeps its path and the landing spot clear |
-| Battery low (the aircraft returns to the takeoff point (RTL)) or critical (it lands where it is) | Lets it; clears the landing spot by voice | Notes the time and the voltage | Clears people from under it |
-| Position estimate lost (the aircraft lands where it is) | Takes over in a mode with no position hold (ALT_HOLD or STABILIZE) and lands | Says what the ground station shows | Calls drift and height |
-| A person or a vehicle enters the flight area | Holds, then lands away from them | Calls "abort" | Shouts the warning, points |
-| Payload or bucket hung up, swinging | Lands where it is, slowly | Does not command a release | Calls the swing |
+| The aircraft does something nobody expects | Switches to the mode that holds position and height with the sticks centred (POSHOLD on the April 2026 switch) and flies it; lands when in doubt | Says "takeover", stops the launch at once | Keeps eyes on the aircraft, calls its position |
+| It heads for the boundary | Lets the fence act; takes over if it has not by the line | Reads the mode aloud; when either happens, stops the launch at once | Calls the distance to the line |
+| Fence breached (the aircraft returns to the takeoff point (RTL), or lands) | Watches it do that; takes over only if it does not | Stops the launch at once, sends no mode | Keeps its path clear |
+| Ground station lost (the aircraft returns to the takeoff point (RTL); not while a person is flying it in LOITER, ALT_HOLD, STABILIZE or another pilot mode) | Watches it do that; if already flying it by hand, keeps flying and lands | Stops the launch at once, restarts nothing in the air | Calls the aircraft's position |
+| Transmitter lost (the aircraft returns to the takeoff point (RTL)) | Says "no link"; cannot take over until it is back | Stops the launch at once, reads the mode aloud | Keeps its path and the landing spot clear |
+| Battery low (the aircraft returns to the takeoff point (RTL)) or critical (it lands where it is) | Lets it; clears the landing spot by voice | Stops the launch at once, notes the time and the voltage | Clears people from under it |
+| Position estimate lost (the aircraft lands where it is) | Takes over in a mode that needs no position estimate (STABILIZE on the April 2026 switch; POSHOLD needs one) and lands | Stops the launch at once, says what the ground station shows | Calls drift and height |
+| The companion computer, MAVROS or the executor stops in flight. Without the watchdog (`platform/fcu/README.md`; not in the baseline) the aircraft stays in GUIDED on its last order and no failsafe acts on the loss; with it, LOITER within two seconds (not in a take-off or on the ground) | Takes over at once, throttle stick at its middle (in LOITER a low stick brings it down), and lands | Stops the launch at once, latch on or off; restarts nothing in the air | Calls the aircraft's position |
+| A person or a vehicle enters the flight area | Takes over and holds, then lands away from them | Calls "abort", stops the launch at once | Shouts the warning, points |
+| Payload or bucket hung up, swinging | Takes over and lands where it is, slowly | Stops the launch at once, commands no release | Calls the swing |
 | Crash | Disarms (throttle down, or the transmitter's kill switch) | Stops the launch (Ctrl-C), unplugs nothing yet | Keeps everyone back until props stop; a damaged battery is handled as a fire risk |
 | Battery fire or smoke | Disarms | Calls the organisers' safety officer | Extinguisher or sand; nobody breathes the smoke |
 
@@ -44,6 +49,6 @@ After any of these: nothing is flown again until the lead has read the attempt's
 
 ## Taking over, and giving back
 
-- Any mode switch on the transmitter takes the aircraft from the stack. With `takeover_latch` on, the executor then stays out.
-- To give it back: the aircraft steady in GUIDED, the operator re-arms the executor on the safety pilot's word. The interrupted mission is not resumed: it ends by its failure policy. With `abort_and_rtl` the aircraft comes home (or lands, where the mission has named a landing); with `continue_to_next` the executor flies the sequence's next mission. Read the sequence's `failure_policy` before re-arming. When in doubt, do not re-arm: the safety pilot lands it.
-- The 2027 missions keep the points they command 5 m inside the flight boundary when the sequence gives one; the June 2026 missions (every flag off, the profile `comp_2026`) have no such limit. The flight controller's fence acts either way, with its own margin of 2 m.
+- A mode switch on the transmitter changes the mode; it does not stop the stack. With `takeover_latch` on, the executor then stays out. With it off the aircraft is the pilot's only once the launch is stopped, and it is not given back: the safety pilot lands it.
+- To give it back (latch on only): the aircraft steady in GUIDED, the operator re-arms the executor on the safety pilot's word. The interrupted mission is not resumed: it ends by its failure policy. With `abort_and_rtl` the aircraft comes home (or lands, where the mission has named a landing); with `continue_to_next` the executor flies the sequence's next mission. Read the sequence's `failure_policy` before re-arming. When in doubt, do not re-arm: the safety pilot lands it.
+- The drop and the delivery, 2026's and 2027's, do not read the flight boundary: only the flight controller's fence holds them, with its own margin of 2 m. `tools/field_setup.py` has checked that the day's targets are 5 m or more inside it. The survey and the recovery keep that margin themselves when the sequence gives a boundary; the 2027 route code only for the points it adds or reorders, the 2026 route not at all.
