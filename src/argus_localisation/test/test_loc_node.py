@@ -354,7 +354,7 @@ def test_the_shipped_params_declare_every_flag_off_under_the_node():
     params = yaml.safe_load((SRC / "argus_localisation" / "config" / "loc_params.yaml").read_text())
     assert set(params) == {"loc_node"}  # no top-level `features:`, which would stop every node of the launch
     settings = params["loc_node"]["ros__parameters"]
-    assert settings["features"] == {"loc_node": False, "sim_oracle_detector": False, "loc_tiling": False, "marker_tracker": False, "loc_median_position": False, "survey_frame_log": False, "digit_reader": False, "template_digit_classifier": False, "digit_vote": False, "judges_list": False, "post_landing_pass": False}
+    assert settings["features"] == {"loc_node": False, "sim_oracle_detector": False, "loc_tiling": False, "marker_tracker": False, "loc_median_position": False, "survey_frame_log": False, "digit_reader": False, "template_digit_classifier": False, "digit_vote": False, "judges_list": False, "post_landing_pass": False, "model_registry": False}
     assert settings["sim_only"] is False and settings["start_enabled"] is False and settings["detector"] == "engine"
 
 
@@ -969,3 +969,83 @@ def test_the_judges_list_is_behind_its_flag_and_is_written_as_the_tracks_get_the
         assert len(short.publishers["/loc/detections"].sent) == 1
     alone = fly(frames=1, **{"features.judges_list": True, "judges_list_dir": str(folder)})
     assert alone.runtime is not None and "needs features.marker_tracker" in alone.logger.error.call_args[0][0]
+
+
+# --- the model registry (DAT-04) ------------------------------------------------------------------------------
+
+
+def registry_settings(tmp_path, engine=b"registered engine", tensorrt="10.3.0", **model):
+    """A registry with one model, its engine on the disk, and the node's settings that name it."""
+    import test_model_registry as shared
+    import yaml
+
+    folder = tmp_path / "engines"
+    folder.mkdir(exist_ok=True)
+    (folder / "det-a.engine").write_bytes(engine)
+    entry = shared.model(classes=["bullseye"], engines=[shared.built(sha256=shared.digest(b"registered engine"), tensorrt=tensorrt)], **model)
+    path = tmp_path / "registry.yaml"
+    path.write_text(yaml.safe_dump({"schema": 1, "models": {"det-a": entry}}))
+    return {"features.model_registry": True, "model_id": "det-a", "model_registry_path": str(path), "engine_dir": str(folder), "engine_path": ""}
+
+
+def loads(ros, model):
+    """What Ultralytics is asked to load, with TensorRT 10.3.0 installed."""
+    asked = []
+    ros.setitem(sys.modules, "ultralytics", types.SimpleNamespace(YOLO=lambda path, task: (asked.append(path), model)[1]))
+    ros.setitem(sys.modules, "tensorrt", types.SimpleNamespace(__version__="10.3.0"))
+    return asked
+
+
+ENGINE_NODE = {"camera_mode": "sim_survey", "airframe": "sim_iris_downcam", "detector": "engine", "features.loc_node": True, "start_enabled": True}
+
+
+def test_with_the_registry_on_the_detector_is_loaded_by_model_id(ros, tmp_path):
+    with_vision_msgs(ros)
+    asked = loads(ros, Model())
+    node = node_with(ros, **{**ENGINE_NODE, **registry_settings(tmp_path)})
+    assert node.logger.error.call_args is None and asked == [str(tmp_path / "engines" / "det-a.engine")]
+    for index in range(-30, 10):
+        node.subscriptions[POSE_TOPIC](pose(T0 + index * 33_000_000))
+    node.subscriptions[IMAGE_TOPIC](image(T0))
+    tick(node)
+    found = contract.decode(node.publishers["/loc/detections"].sent[0])
+    assert [d.class_id for d in found.detections] == ["bullseye"]  # the registry's class for number 0, not engine_classes' marker
+    assert "candidate" in str(node.logger.warn.call_args_list)  # a model nobody has promoted is flown knowingly
+
+
+def test_a_promoted_model_starts_without_a_warning(ros, tmp_path):
+    with_vision_msgs(ros)
+    loads(ros, Model())
+    import test_model_registry as shared
+
+    evaluation = shared.evaluated(engine_sha256=shared.digest(b"registered engine"))
+    node = node_with(ros, **{**ENGINE_NODE, **registry_settings(tmp_path, status="promoted", evaluation=evaluation)})
+    assert node.runtime is not None and node.logger.warn.call_args is None
+
+
+@pytest.mark.parametrize("changes, words", [({"engine": b"another engine"}, "sha256"), ({"tensorrt": "8.6.2"}, "TensorRT")])
+def test_a_mismatch_is_an_error_on_the_ground(ros, tmp_path, changes, words):
+    """The node does not start: no engine is loaded, no service is offered, nothing is published."""
+    with_vision_msgs(ros)
+    asked = loads(ros, Model())
+    node = node_with(ros, **{**ENGINE_NODE, **registry_settings(tmp_path, **changes)})
+    assert node.runtime is None and asked == [] and node.services == {} and words in str(node.logger.error.call_args)
+
+
+def test_with_the_registry_off_the_engine_is_looked_up_as_before(ros, tmp_path):
+    """The registry's settings may be there, whatever they say: with the flag off nothing reads them."""
+    with_vision_msgs(ros)
+    ros.setitem(sys.modules, "argus_localisation.model_registry", None)  # importing it would fail
+    ros.setitem(sys.modules, "tensorrt", None)
+    settings = {**registry_settings(tmp_path, engine=b"another engine"), "features.model_registry": False}
+    del settings["engine_path"]
+    node, _model = engine_node(ros, tmp_path, **settings)
+    assert node.logger.error.call_args is None and node.runtime.status()["detector"] == "engine"
+    without, _model = engine_node(ros, tmp_path)
+    assert without.runtime is not None and without.declared["features.model_registry"] is False
+
+
+def test_the_registry_has_nothing_to_give_the_oracle(ros, tmp_path, objects_file):
+    with_vision_msgs(ros)
+    node = node_with(ros, **{**SIM, **FLAGS, **registry_settings(tmp_path), "detector": "oracle", "oracle_objects_file": objects_file})
+    assert node.runtime is None and "features.model_registry" in str(node.logger.error.call_args)
