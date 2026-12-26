@@ -146,7 +146,7 @@ for mod in cv2 numpy yaml; do
     has_module "$mod" || missing+=("$mod")
 done
 if ((${#missing[@]})); then
-    skip "bullseye detector, feature-flag config, plumbing, rules and profile, safety limits, synth target, PR tuning-gate, sim camera, orientation-check, GPS flight-log, sim judge, sim site, sim scenario, sim runner and sim gate tests, tools/bullseye_try.py (missing: ${missing[*]})"
+    skip "bullseye detector, feature-flag config, plumbing, rules and profile, safety limits, synth target, PR tuning-gate, sim camera, orientation-check, GPS flight-log, sim judge, sim site, sim scenario, sim runner and sim gate and training-pipeline tests, tools/bullseye_try.py (missing: ${missing[*]})"
 else
     run_test src/drone_target_cv src/drone_target_cv/test/test_target_detector.py
     run_test src/drone_target_cv src/drone_target_cv/test/test_contract_output.py
@@ -221,6 +221,7 @@ else
     run_test "" tools/test/test_frame_log_bench.py
     run_test "" tools/test/test_digit_reader_eval.py
     run_test "" tools/test/test_green_x_try.py
+    run_test "" tools/test/test_training_dataset.py
     run_test scripts scripts/test/test_pr_checks_tuning.py
     run_test "" sim/test/test_sim_camera.py
     run_test "" sim/test/test_orientation_check.py
