@@ -740,6 +740,17 @@ def detect(image: np.ndarray, seed: int = 0, arm_width_m: Optional[float] = None
     if best is None:
         # No X: from close by the mat fills the picture and its arms have no ends. The bucket is looked for by itself.
         found, bucket = None, _near_bucket(work, hsv, green, white, WIDEST_ARM_M if known is None else known)
+        if bucket is None and known is not None and known >= NARROW_UNDER_M:
+            # Arms remembered as the 0.5 m mat's, and nothing at all seen their way. Were the memory wrong (another
+            # mat seen earlier), a narrow X would never be seen and the memory never put right: a whole X is looked
+            # for once the narrow way, and read by itself, as with nothing remembered.
+            for arms in _enclosed_thin(_thin_green(raw_green), white):
+                judged = _judge(arms, hsv, scale, rng, None, True)
+                if judged is not None and (best is None or judged[0].score > best[0].score):
+                    best = judged
+            if best is not None:
+                found, centre, width, arm_value, arm_m = best
+                bucket = _bucket(work, hsv, green, centre, width, arm_value, arm_m)
     else:
         found, centre, width, arm_value, arm_m = best
         bucket = _bucket(work, hsv, green, centre, width, arm_value, arm_m)
@@ -755,7 +766,8 @@ class ArmRuler:
     From close by no picture can say how wide the arms are in metres: the mat's ends are out of it. The flight
     comes to the mat from above, where the whole X shows and its width against its length says it; the median of
     the last few such pictures is kept for the way down. Until there are enough, there is none, and each picture
-    is read by itself as before.
+    is read by itself as before. It has no age: a descent is longer than any age worth giving it. What it holds is
+    outvoted by newer pictures of a whole X, and `detect` goes on looking for one whichever width is remembered.
     """
 
     def __init__(self, frames: int = RULER_FRAMES, needs: int = RULER_MIN_FRAMES) -> None:
