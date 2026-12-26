@@ -171,12 +171,12 @@ def main(argv: Optional[List[str]] = None, detector: Any = None, digit_classifie
     if votes is not None:
         votes.settle()
     merged = sp.merge(live, sp.kept(tracker.tracks(), votes, source="second pass"), unique_ids=settings["digit_ids_unique"])
-    rows, unread = judges_list.rows_from_tracks(merged, origin)
+    rows, unplaced = judges_list.rows_from_tracks(merged, origin)
     changed = sp.changes(live, merged)
-    print(f"merged with the flight's {len([t for t in live if t.class_id == 'marker'])} marker track(s): {len(rows)} row(s) in the list, {len(unread)} marker(s) found and not read" + ("" if origin is not None else " (the flight left no origin for the local frame: no row can be given a latitude and longitude)"))
+    print(f"merged with the flight's {len([t for t in live if t.class_id == 'marker'])} marker track(s): {len(rows)} row(s) in the list, {sum(row.guess for row in rows)} with a guessed digit, {len(unplaced)} marker(s) with no place" + ("" if origin is not None else " (the flight left no origin for the local frame: no row can be given a latitude and longitude)"))
     for line in changed or ["nothing changed: the list is the flight's"]:
         print(f"  {line}")
-    written = out.write(rows, unread, judges_list.boundary_of(merged))
+    written = out.write(rows, unplaced, judges_list.boundary_of(merged))
     took = clock() - started
     if not written:
         print(f"second_pass: the list could not be written to {out.folder} ({out.error}). The flight's own list stands.", file=sys.stderr)

@@ -200,7 +200,7 @@ def test_the_list_scenario_has_the_node_write_its_list_in_the_run_folder_where_t
     assert settings["judges_list_dir"] == str(run / "list") and (run / "list").parent.is_dir()
     on = {name for name, value in settings["features"].items() if value is True}
     assert on == {"loc_node", "sim_oracle_detector", "marker_tracker", "loc_median_position", "digit_reader", "template_digit_classifier", "digit_vote", "judges_list"}
-    assert "LOC list: 3 markers" in manifest["expect_log"]
+    assert "LOC list: 3 markers (every digit read)" in manifest["expect_log"]
     truth = json.loads((run / "truth.json").read_text())
     assert sorted(marker["id"] for marker in truth["markers"]) == [1, 3, 7, 9] and truth["survey_area"] == [[20.0, 10.0], [80.0, 10.0], [80.0, 50.0], [20.0, 50.0]]
     # The judge can score the run's truth: a list with the three markers inside the area, each where it is.
@@ -218,7 +218,7 @@ def test_the_list_scenario_has_the_node_write_its_list_in_the_run_folder_where_t
 
 def test_the_readers_the_votes_and_the_lists_own_word_is_kept_and_their_failures_fail_the_flight():
     digits = {"read": 80, "abstained": 30, "skipped": 0, "faults": 0, "last_ms": 2.1, "classifier": "template (stand-in)", "vote": {"tracks": 4, "decided": {"1": 3}, "contested": [], "faults": 0, "fault": ""}}
-    listing = {"rows": 3, "unread": 0, "written": 40, "file": "judges_list.csv", "origin_fixes": 400, "error": "", "statustexts": 6, "statustext_error": ""}
+    listing = {"rows": 3, "guessed": 0, "unplaced": 0, "written": 40, "file": "judges_list.csv", "origin_fixes": 400, "error": "", "statustexts": 6, "statustext_error": ""}
     good = loc_check.build_report(a_survey(digits=digits, list=listing), boxes(), {"marker"})
     assert good["passed"] and good["digits"]["read"] == 80 and good["list"]["rows"] == 3
     plain = loc_check.build_report(a_survey(), boxes(), {"marker"})

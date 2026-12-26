@@ -7,9 +7,12 @@
   python3 tools/judges_list_view.py <list> --against <an earlier list>         # what changed
 
 The list is the localisation mission's whole result: `ID,Latitude,Longitude`,
-a row a marker (src/argus_localisation, LOC-10). A wrong row costs points and
-a missing one costs none, so before it goes to the judges somebody looks at
-it. This prints it as a table and says what is wrong with it:
+a row a marker (src/argus_localisation, LOC-10). A marker with its ID or its
+place wrong costs half a point and one with both wrong a whole one, which is
+also what one left out is taken to cost (sim/judge/README.md), so before it
+goes to the judges somebody looks at it. A digit the drone did not read is a
+guess: the list has no mark for it; the map the drone writes with it
+(judges_list.png, in judges_list_dir on the aircraft) does. This prints it as a table and says what is wrong with it:
 
   - a header or a row that is not the format; an ID that is not one digit;
     the same ID twice; a place that is not on the earth;
