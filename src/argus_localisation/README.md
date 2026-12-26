@@ -15,6 +15,7 @@ Everything here is behind node flags that default to false. As shipped, the node
 | `digit_reader` | The digit of every marker crop is read, or the reader abstains. |
 | `digit_vote` | A track's digit is the weighted vote of its readings, one digit to one track (needs `marker_tracker` and `digit_reader`). |
 | `judges_list` | The judges' list (`ID,Latitude,Longitude`), a KML and a map are written in `judges_list_dir` as the tracks change (needs `marker_tracker`). |
+| `model_registry` | The detector is named by `model_id` in the model registry, and its engine is checked before it is loaded (needs `detector: engine`). |
 | `template_digit_classifier` | The reader's stand-in classifier for the sim's marker model (needs `digit_reader`; sim only). Not a trained model. |
 
 ## Per frame
@@ -62,6 +63,7 @@ A real camera mode is read by argus_camera's `FrameSource` inside the node, on a
 ## Detectors
 
 - `detector: engine` runs the TensorRT engine at `engine_path` the way the 2026 node did, through Ultralytics, on the Jetson (`engine.py`). `engine_classes` says what each of the engine's class numbers is on the detection contract; last year's engine has one class, the marker. The node builds no engine: with no file, or on a machine without Ultralytics, it says so and does not start. Last year's engine was trained on slices of the frame, so it wants `features.loc_tiling`; the 2027 engine (1280 x 736, static) waits for training data (PLT-04). Ultralytics fits the 1280 x 720 frame to the engine's input itself; `shrink.pad_for_engine` and `shrink.from_engine` make and undo the 1280 x 736 frame for a detector that feeds such an engine directly, and nothing calls them yet.
+- With `features.model_registry` on, `detector: engine` takes its file and its classes from the model registry (`tools/training/registry.yaml`) by `model_id`, not from `engine_path` and `engine_classes` (`model_registry.py`, DAT-04). The engine must be in `engine_dir`, have the registered sha256, be built for the TensorRT installed here, and take 736 x 1280 in FP16; otherwise the node says why in its log and does not start. The mission does not wait for it, so run `tools/training/registry.py flight-check` before `go`. A `retired` model is refused; a `candidate`, or an engine other than the one a model was promoted on, starts with a warning.
 - `detector: oracle` is for the sim only. It does not look at the picture: it puts the scenario's true objects (`/sim/truth/poses`) through the camera model at the frame's capture time and reports them with pixel noise, misses and false alarms from a seeded generator. It needs `features.sim_oracle_detector`, `use_sim_time` and `sim_only: true`, and refuses `features.loc_tiling`.
 
 ## Topics

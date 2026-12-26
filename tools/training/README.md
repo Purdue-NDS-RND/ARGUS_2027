@@ -86,3 +86,35 @@ from google.colab import drive; drive.mount("/content/drive")
 !pip install ultralytics==8.4.12
 !cd /content/argus && python3 tools/training/train.py --config tools/training/configs/det_y26n_1280.yaml --data /content/data --runs "/content/drive/<shared drive>/training/runs"
 ```
+
+## The model registry (DAT-04)
+
+`registry.yaml` lists every model: classes, manifest, run, versions, where its weights and ONNX file are on the Drive, each engine built of it (device, JetPack, TensorRT, power mode, sha256), its evaluation and its status. It holds no weights. `registry.py` fills it from the records the runs left; commit the file after a change.
+
+```bash
+python3 tools/training/registry.py add        --id det-y26n-1 --run <run's folder> --drive-folder training/runs
+python3 tools/training/registry.py add-engine --id det-y26n-1 --record <run id>.engine.json
+python3 tools/training/registry.py show       --id det-y26n-1     # with the engine's sha256, for tools/go.py --engine-sha256
+```
+
+`candidate` is a model on trial, `promoted` the one that flies (one a task), `retired` one that must not. `registry.py` cannot promote: `promote.py` does, on the evaluation of one engine. An engine built later of a promoted model is not covered: the node starts with it and warns.
+
+**On the aircraft**, in `argus_localisation`'s params file, with `detector: engine`:
+
+```yaml
+    model_id: det-y26n-1
+    model_registry_path: <the repo on this machine>/tools/training/registry.yaml
+    engine_dir: <the engines' folder>
+    features:
+      model_registry: true
+```
+
+Before `go`, on the Jetson:
+
+```bash
+python3 tools/training/registry.py flight-check --id det-y26n-1 --engine-dir <the engines' folder>
+```
+
+It makes the node's own check and prints the `--engine` and `--engine-sha256` for `tools/go.py`. **Do not skip it:** the node makes the check again when it starts, but a refusal there is a line in its log. The mission does not wait for the node, so the aircraft would take off and survey with no detector.
+
+The node finds the engine built for the TensorRT it has, checks its sha256, and does not start on any mismatch. With the flag off it uses `engine_path` and `engine_classes` as before.

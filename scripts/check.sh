@@ -224,6 +224,7 @@ else
     run_test "" tools/test/test_training_dataset.py
     run_test "" tools/test/test_training_convert.py
     run_test "" tools/test/test_training_run.py
+    run_test "" tools/test/test_training_registry.py
     run_test scripts scripts/test/test_pr_checks_tuning.py
     run_test "" sim/test/test_sim_camera.py
     run_test "" sim/test/test_orientation_check.py
@@ -276,6 +277,7 @@ else
     run_test src/argus_camera src/argus_camera/test/test_latency_probe.py
     run_test "" src/argus_localisation/test/test_loc_pipeline.py
     run_test "" src/argus_localisation/test/test_loc_node.py
+    run_test "" src/argus_localisation/test/test_model_registry.py
     run_test "" src/argus_localisation/test/test_marker_tracker.py
     run_test "" src/argus_localisation/test/test_final_position.py
     run_test "" src/argus_localisation/test/test_frame_logging.py
