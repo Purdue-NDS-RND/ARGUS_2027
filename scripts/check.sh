@@ -173,6 +173,7 @@ else
     run_test "" sim/test/test_scenario.py
     run_test "" sim/test/test_runner.py
     run_test "" sim/test/test_gates.py
+    run_test "" sim/test/test_ab.py
     run_test "" sim/test/test_time_base.py
     run_test "" sim/test/test_rate_check.py
     run_test "" sim/test/test_projection_check.py
