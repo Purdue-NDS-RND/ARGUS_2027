@@ -232,6 +232,17 @@ sitl_args=(
     --out udp:127.0.0.1:14551
     --mavproxy-args "--non-interactive --logfile=$LOG_DIR/mavlink.tlog"
 )
+# Lua scripts the scenario has the flight controller run (PLT-09's watchdog): SITL runs what is in its
+# scripts folder, so the folder is emptied at every start and filled only with what this run asks for.
+rm -rf -- "${SITL_DIR:?}/scripts"
+if [[ -n $RUN_DIR ]]; then
+    mapfile -t fc_scripts < <(python3 -c 'import json, sys; print("\n".join(json.load(open(sys.argv[1])).get("fc_scripts") or []), end="")' "$RUN_DIR/scenario.json")
+    if ((${#fc_scripts[@]})); then
+        mkdir -p "$SITL_DIR/scripts"
+        cp -- "${fc_scripts[@]}" "$SITL_DIR/scripts/"
+        echo "== Flight-controller scripts: ${fc_scripts[*]##*/}"
+    fi
+fi
 # A site run, and the first plain run after one, start from wiped storage
 # (sitl_storage.sh says why).
 wipe=$(sitl_wipe_needed "$SITL_DIR" "$SITE_FILE" "${WIPE_PARAMS:-0}")
@@ -253,6 +264,20 @@ if [[ -n $SITE_FILE ]]; then
         driver_port=$(python3 -c 'import json, sys; print((json.load(open(sys.argv[1])).get("driver") or {}).get("port") or "")' "$RUN_DIR/scenario.json")
         if [[ -n $driver_port ]]; then
             sitl_args+=(--out "udp:127.0.0.1:$driver_port")
+        fi
+    fi
+    # The preflight reads the flight controller's parameters on a port of its own (PLT-10; sim/preflight_check.py).
+    if [[ -n $RUN_DIR ]]; then
+        preflight_port=$(python3 -c 'import json, sys; print((json.load(open(sys.argv[1])).get("preflight") or {}).get("port") or "")' "$RUN_DIR/scenario.json")
+        if [[ -n $preflight_port ]]; then
+            sitl_args+=(--out "udp:127.0.0.1:$preflight_port")
+        fi
+    fi
+    # After the landing the flight controller's log is pulled on a port of its own (PLT-12; sim/attempt_check.py).
+    if [[ -n $RUN_DIR ]]; then
+        attempt_port=$(python3 -c 'import json, sys; print((json.load(open(sys.argv[1])).get("attempt") or {}).get("port") or "")' "$RUN_DIR/scenario.json")
+        if [[ -n $attempt_port ]]; then
+            sitl_args+=(--out "udp:127.0.0.1:$attempt_port")
         fi
     fi
     # The fault injector gets a port of its own: a driver or the payload bridge is already listening on the tools port.

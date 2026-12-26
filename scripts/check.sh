@@ -100,6 +100,7 @@ run_test "" src/drone_mission_demo/test/test_gps_waypoint_mission.py
 run_test "" src/drone_mission_demo/test/test_package_drop_mission.py
 run_test "" src/drone_mission_demo/test/test_time_guard_missions.py
 run_test "" src/drone_mission_demo/test/test_actuation_states.py
+run_test "" src/drone_mission_demo/test/test_after_a_takeover.py
 run_test scripts scripts/test/test_pr_checks.py
 run_test scripts scripts/test/test_secret_scan.py
 run_test "" scripts/test/test_check_coverage.py
@@ -108,6 +109,9 @@ run_test "" sim/test/test_target_placement.py
 run_test "" tools/test/test_land_plan.py
 run_test "" tools/test/test_build_ledger.py
 run_test "" tools/test/test_fc_param_check.py
+run_test "" tools/test/test_dataflash_pull.py
+run_test "" tools/test/test_ops_documents.py
+run_test "" tools/test/test_dataflash_params.py
 run_test "" sim/test/test_nightly.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_centring_controller.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_release_gates.py
@@ -118,7 +122,16 @@ run_test src/drone_mission_core src/drone_mission_core/test/test_cone_descent.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_recovery_grip.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_recovery_return.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_recovery_flight.py
+run_test src/drone_mission_core src/drone_mission_core/test/test_gps_route.py
+run_test src/drone_mission_core src/drone_mission_core/test/test_step_probe.py
+run_test src/drone_mission_core src/drone_mission_core/test/test_fence_demo.py
+run_test src/drone_mission_core src/drone_mission_core/test/test_takeover.py
+run_test src/drone_mission_core src/drone_mission_core/test/test_actuation_lock.py
 run_test "" tools/test/test_cen_loop_sim.py
+run_test "" platform/jetson/test/test_setup.py
+run_test "" platform/jetson/test/test_services.py
+run_test "" platform/jetson/test/test_clock_sync.py
+run_test "" platform/jetson/test/test_fallback.py
 
 # The 2027 build ledger must stay valid (see docs/build/SESSION.md).
 echo "== docs/build/features.json"
@@ -142,12 +155,14 @@ else
     run_test src/drone_target_cv src/drone_target_cv/test/test_recovery_cv_node.py
     run_test "" src/drone_mission_demo/test/test_feature_flags_config.py
     run_test src/drone_mission_core src/drone_mission_core/test/test_feature_plumbing.py
+    run_test src/drone_mission_core src/drone_mission_core/test/test_bringup.py
     run_test src/drone_mission_core src/drone_mission_core/test/test_feature_flag_rules.py
     run_test src/drone_mission_core src/drone_mission_core/test/test_safety_limits.py
     run_test "" src/drone_mission_core/test/test_executor_feature_overrides.py
     run_test "" src/drone_mission_core/test/test_executor_time_health.py
     run_test "" src/drone_mission_core/test/test_executor_pose_buffer.py
     run_test "" src/drone_mission_core/test/test_executor_abort_mode.py
+    run_test "" src/drone_mission_core/test/test_executor_takeover.py
     run_test src/drone_mission_core src/drone_mission_core/test/test_projection_v2.py
     run_test src/drone_mission_core src/drone_mission_core/test/test_frame_projection.py
     run_test src/drone_mission_core src/drone_mission_core/test/test_assignment.py
@@ -167,9 +182,20 @@ else
     run_test "" src/drone_mission_demo/test/test_search_pattern_mission.py
     run_test "" src/drone_mission_demo/test/test_recovery_params.py
     run_test "" src/drone_mission_demo/test/test_package_recovery_mission.py
+    run_test "" src/drone_mission_demo/test/test_gps_route_2027.py
+    run_test "" src/drone_mission_demo/test/test_step_probe_mission.py
+    run_test "" src/drone_mission_demo/test/test_fence_demo_mission.py
     run_test src/vision_pipeline src/vision_pipeline/test/test_logger_projection.py
     run_test src/vision_pipeline src/vision_pipeline/test/test_logger_node.py
     run_test "" tools/test/test_flag_profile.py
+    run_test "" tools/test/test_go.py
+    run_test "" tools/test/test_bundle_attempt.py
+    run_test "" tools/test/test_field_setup.py
+    run_test "" tools/test/test_readiness_kit.py
+    run_test "" tools/test/test_post_flight.py
+    run_test "" tools/test/test_score_model.py
+    run_test "" tools/test/test_freeze_check.py
+    run_test "" tools/test/test_rollback_documents.py
     run_test "" tools/test/test_sim_sequence_copies.py
     run_test "" tools/test/test_height_log.py
     run_test "" tools/test/test_ring_fit_try.py
@@ -187,6 +213,10 @@ else
     run_test "" sim/test/test_site.py
     run_test "" sim/test/test_fence_upload.py
     run_test "" sim/test/test_fence_check.py
+    run_test "" sim/test/test_failsafe_check.py
+    run_test "" sim/test/test_watchdog_check.py
+    run_test "" sim/test/test_preflight_check.py
+    run_test "" sim/test/test_attempt_check.py
     run_test "" sim/test/test_scenario.py
     run_test "" sim/test/test_runner.py
     run_test "" sim/test/test_gates.py
@@ -200,6 +230,7 @@ else
     run_test "" sim/test/test_replay_bag.py
     run_test "" sim/test/test_replay_core.py
     run_test "" sim/test/test_replay_latency.py
+    run_test "" sim/test/test_command_delay.py
     run_test "" sim/test/test_replay_record.py
     run_test "" sim/test/test_wind_model.py
     run_test "" sim/test/test_wind.py
@@ -207,13 +238,17 @@ else
     run_test "" sim/test/test_sensors.py
     run_test "" sim/test/test_carry_swing.py
     run_test "" sim/test/test_recovery_mission_scenarios.py
+    run_test "" sim/test/test_gps_mission_scenarios.py
     run_test "" sim/test/test_recovery_check.py
     run_test "" sim/test/test_recovery_cv_check.py
     run_test "" sim/test/test_inject.py
     run_test "" sim/test/test_loc_check.py
     run_test src/drone_utils src/drone_utils/test/test_stream_keeper.py
+    run_test "" src/drone_utils/test/test_takeoff_cancel.py
+    run_test "" src/drone_utils/test/test_preflight.py
     run_test src/argus_camera src/argus_camera/test/test_argus_camera.py
     run_test src/argus_camera src/argus_camera/test/test_capture_clock.py
+    run_test src/argus_camera src/argus_camera/test/test_latency_probe.py
     run_test "" src/argus_localisation/test/test_loc_pipeline.py
     run_test "" src/argus_localisation/test/test_loc_node.py
     run_test "" src/argus_localisation/test/test_marker_tracker.py

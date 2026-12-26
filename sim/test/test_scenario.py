@@ -773,3 +773,103 @@ def test_a_recovery_scenario_can_have_gps_faults_and_refused_grabs_for_the_runs_
     no_bucket.write_text((SCENARIOS / "hover" / "wind_5.yaml").read_text() + "grab_refusals: 1\n")
     with pytest.raises(BuildError, match="grab_refusals needs a `bucket:`"):
         build_run(no_bucket, tmp_path / "nb", variant="on")
+
+
+# --- the failsafe checks of the flight-controller baseline (PLT-08) ----------------------------------------
+
+
+FAILSAFES = {"battery": "failsafe_battery.yaml", "radio": "failsafe_radio.yaml", "ground_station": "failsafe_ground_station.yaml"}
+REPO = SIM.parent
+BASELINE_FILE = REPO / "platform" / "fcu" / "argus_2027.param"
+
+
+def baseline_params():
+    sys.path.insert(0, str(REPO / "tools"))
+    from fc_param_check import read_params
+
+    return read_params(BASELINE_FILE)
+
+
+@pytest.mark.parametrize("failsafe, file", sorted(FAILSAFES.items()))
+def test_a_failsafe_scenario_starts_sitl_on_the_baseline_and_is_flown_by_the_failsafe_check(failsafe, file, tmp_path):
+    run = build_run(SCENARIOS / "hover" / file, tmp_path / "run")
+    manifest = read(run, "scenario.json")
+    command = manifest["driver"]["command"]
+    assert manifest["driver"]["tool"] == "failsafe_check" and command[4] == str(SIM / "failsafe_check.py")
+    assert command[command.index("--failsafe") + 1] == failsafe
+    assert command[command.index("--params") + 1] == str(BASELINE_FILE)
+    assert command[command.index("--out") + 1] == str(run / "failsafe_check.json")
+    # SITL starts with the baseline's own values: every parameter of the baseline that SITL can take.
+    sitl = {line.split()[0]: float(line.split()[1]) for line in (run / "sitl.parm").read_text().splitlines()}
+    baseline = baseline_params()
+    not_for_sitl = {name for name in baseline if name.startswith(("FENCE_", "RNGFND1_"))}  # the site's upload sets the fence; SITL's rangefinder is its own
+    assert not_for_sitl == {"FENCE_ENABLE", "FENCE_TYPE", "FENCE_ACTION", "FENCE_ALT_MAX", "FENCE_MARGIN", "RNGFND1_TYPE", "RNGFND1_ORIENT", "RNGFND1_MIN_CM", "RNGFND1_MAX_CM"}
+    for name in sorted(set(baseline) - not_for_sitl):
+        assert sitl.get(name) == baseline[name], f"{file}: sitl_params has {name} {sitl.get(name)}, the baseline has {baseline[name]}"
+    # A battery above the low line from the start: SITL's own 12.6 V would trip the failsafe on the ground.
+    assert sitl["SIM_BATT_VOLTAGE"] > baseline["BATT_LOW_VOLT"] + 2.0
+
+
+def test_the_baselines_ceiling_is_the_site_files():
+    site = site_file.load_site(SIM / "sites" / "apollo_xi.yaml")
+    plan = site_file.fence_plan(site)
+    baseline = baseline_params()
+    for name in ("FENCE_TYPE", "FENCE_ACTION", "FENCE_ALT_MAX", "FENCE_MARGIN"):
+        assert plan.params[name] == baseline[name], name
+
+
+def test_a_failsafe_check_needs_a_failsafe_it_knows(tmp_path):
+    base = SCENARIOS / "hover" / "failsafe_radio.yaml"
+    with pytest.raises(BuildError, match="failsafe"):
+        build_run(scenario_file(tmp_path, base=base, driver={"tool": "failsafe_check", "failsafe": "ekf"}), tmp_path / "run")
+    with pytest.raises(BuildError, match="failsafe"):
+        build_run(scenario_file(tmp_path, base=base, driver={"tool": "failsafe_check"}), tmp_path / "run2")
+
+
+# --- flight-controller scripts, forbidden log lines and the watchdog check (PLT-09) -------------------------
+
+
+WATCHDOG_SCRIPT = REPO / "platform" / "fcu" / "scripts" / "argus_watchdog.lua"
+
+
+def test_a_scenario_with_fc_scripts_has_sitl_run_them_flags_on_or_off(tmp_path):
+    for variant in ("off", "on"):
+        run = build_run(SCENARIOS / "delivery" / "watchdog.yaml", tmp_path / variant, variant=variant)
+        manifest = read(run, "scenario.json")
+        assert manifest["fc_scripts"] == [str(WATCHDOG_SCRIPT)]
+        sitl = {line.split()[0]: float(line.split()[1]) for line in (run / "sitl.parm").read_text().splitlines()}
+        assert sitl["SCR_ENABLE"] == 1.0
+        assert manifest["flags"] == {}  # every flag off: the 2026 delivery, with the script on the flight controller
+    # Without them nothing is loaded and scripting stays off.
+    plain = build_run(DELIVERY, tmp_path / "plain")
+    assert read(plain, "scenario.json")["fc_scripts"] == [] and "SCR_ENABLE" not in (plain / "sitl.parm").read_text()
+    # The start script copies what the manifest names into SITL's scripts folder, and empties the folder first.
+    start = (SIM / "container" / "start.sh").read_text()
+    assert 'rm -rf -- "${SITL_DIR:?}/scripts"' in start and 'cp -- "${fc_scripts[@]}" "$SITL_DIR/scripts/"' in start
+    assert start.index('rm -rf -- "${SITL_DIR:?}/scripts"') < start.index("sim_vehicle.py")
+
+
+@pytest.mark.parametrize("scripts, message", [(["platform/fcu/scripts/none.lua"], "not a file"), (["platform/fcu/argus_2027.param"], "lua"), ("argus_watchdog.lua", "lua")])
+def test_fc_scripts_that_are_not_lua_files_of_the_repo_are_refused(scripts, message, tmp_path):
+    with pytest.raises(BuildError, match=message):
+        build_run(scenario_file(tmp_path, fc_scripts=scripts), tmp_path / "run")
+
+
+def test_the_watchdog_scenario_is_flown_by_its_check_with_the_script_loaded(tmp_path):
+    run = build_run(SCENARIOS / "hover" / "watchdog.yaml", tmp_path / "run")
+    manifest = read(run, "scenario.json")
+    command = manifest["driver"]["command"]
+    assert manifest["driver"]["tool"] == "watchdog_check" and command[4] == str(SIM / "watchdog_check.py")
+    assert command[command.index("--out") + 1] == str(run / "watchdog_check.json")
+    assert manifest["fc_scripts"] == [str(WATCHDOG_SCRIPT)] and "SCR_ENABLE 1" in (run / "sitl.parm").read_text()
+
+
+def test_forbid_log_is_carried_with_the_flags_on_and_must_be_text(tmp_path):
+    on = build_run(SCENARIOS / "delivery" / "actuation_lock.yaml", tmp_path / "on", variant="on")
+    assert read(on, "scenario.json")["forbid_log"] == ["Actuation lock: the gripper command was not sent", "TAKEOVER"]
+    assert read(on, "scenario.json")["flags"]["takeover_latch"] is True  # a healthy flight with the latch on must not be latched out
+    assert read(on, "scenario.json")["flags"]["actuation_lock"] is True and read(on, "scenario.json")["flags"]["delivery_soft_set_down"] is True
+    off = build_run(SCENARIOS / "delivery" / "actuation_lock.yaml", tmp_path / "off", variant="off")
+    assert read(off, "scenario.json")["forbid_log"] == []  # the lines are the flags-on flight's
+    with pytest.raises(BuildError, match="forbid_log"):
+        build_run(scenario_file(tmp_path, forbid_log=[3]), tmp_path / "bad")

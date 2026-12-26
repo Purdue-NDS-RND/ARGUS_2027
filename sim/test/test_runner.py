@@ -513,14 +513,15 @@ def test_run_scenarios_parses_and_lists_a_suite_without_starting_anything():
     listed = run_script("--list", "gates")
     assert listed.returncode == 0, listed.stderr
     lines = listed.stdout.strip().splitlines()
-    assert len(lines) == 31  # G0's five deliveries, G1's four holds, G2's six drops, G3's three set-downs, G4's three surveys and G5's ten recoveries: the gates that have scenarios
+    assert len(lines) == 43  # G0's five deliveries, G1's four holds, G2's six drops, G3's three set-downs, G4's three surveys, G5's ten recoveries and G6's twelve GPS flights
     assert all(line.endswith(" off") and "delivery/baseline.yaml" in line for line in lines[:5])
     assert [line.split()[1] for line in lines[:5]] == ["1", "2", "3", "4", "5"]
     assert all(line.endswith(" 1 on") and "drop/hold_" in line for line in lines[5:9])
     assert all(line.endswith(" on") and "drop/gated" in line for line in lines[9:15])
     assert all(line.endswith(" on") and "delivery/set_down.yaml" in line for line in lines[15:18])
     assert all(line.endswith(" on") and "localisation/gate_field.yaml" in line for line in lines[18:21])
-    assert all(line.endswith(" on") and "recovery/gate_pickup.yaml" in line for line in lines[21:]) and len(lines[21:]) == 10
+    assert all(line.endswith(" on") and "recovery/gate_pickup.yaml" in line for line in lines[21:31])
+    assert sum("waypoint_navigation/circuit_hold" in line for line in lines[31:]) == 6 and sum("time_trial/circuit_auto" in line for line in lines[31:]) == 6
 
 
 def test_run_scenarios_takes_seeds_and_variants():
@@ -799,3 +800,56 @@ def test_a_run_whose_log_lacks_a_line_the_scenario_expects_is_a_fail(tmp_path):
     assert absent["status"] == "FAIL" and absent["expect_log"]["missing"] == wanted
     plain = result.run_result(make_run(tmp_path / "d", score=SCORE))
     assert plain["status"] == "OK" and plain["expect_log"] is None and "Lines expected" not in result.render_report(plain)
+
+
+# --- a flight flown by the failsafe check (PLT-08): its verdict is part of the run's ------------------------
+
+
+HOVER_SCORE = {**SCORE, "mission": "hover", "points": 1.0, "details": {"passed": True, "max_drift_m": 15.2, "held_s": 60.0}}
+FAILSAFE_MANIFEST = {"mission": "hover", "name": "failsafe_radio", "driver": {"tool": "failsafe_check", "command": ["python3", "sim/failsafe_check.py"]}}
+
+
+@pytest.mark.parametrize(
+    "report, status, word",
+    [
+        ({"failsafe": "radio", "passed": True, "problem": "", "steps": [{"name": "radio lost", "passed": True, "delay_s": 1.4}]}, "OK", ""),
+        ({"failsafe": "radio", "passed": False, "problem": "radio lost: the mode stayed GUIDED for 5 s: the failsafe did not act", "steps": []}, "FAIL", "did not act"),
+        (None, "INVALID", "failsafe_check.json"),
+    ],
+)
+def test_a_failsafe_flight_counts_only_with_its_check_passed(report, status, word, tmp_path):
+    run = make_run(tmp_path, score=HOVER_SCORE, manifest=FAILSAFE_MANIFEST)
+    if report is not None:
+        (run / "failsafe_check.json").write_text(json.dumps(report))
+    summary = result.run_result(run)
+    assert summary["status"] == status and word in (summary.get("reason") or "")
+    assert summary["failsafe_check"] == report
+    # A flight not flown by the check is not asked for one.
+    plain = result.run_result(make_run(tmp_path / "plain", score=SCORE))
+    assert plain["status"] == "OK" and plain["failsafe_check"] is None
+
+
+def test_a_watchdog_flight_counts_only_with_its_check_passed(tmp_path):
+    manifest = {"mission": "hover", "name": "watchdog", "driver": {"tool": "watchdog_check", "command": ["python3", "sim/watchdog_check.py"]}}
+    run = make_run(tmp_path, score=HOVER_SCORE, manifest=manifest)
+    assert result.run_result(run)["status"] == "INVALID"
+    (run / "watchdog_check.json").write_text(json.dumps({"passed": False, "problem": "no LOITER within 5 s of the last setpoint"}))
+    summary = result.run_result(run)
+    assert summary["status"] == "FAIL" and "watchdog check failed: no LOITER" in summary["reason"]
+    (run / "watchdog_check.json").write_text(json.dumps({"passed": True, "problem": "", "loiter_delay_s": 1.25}))
+    summary = result.run_result(run)
+    assert summary["status"] == "OK" and summary["watchdog_check"]["loiter_delay_s"] == 1.25 and summary["failsafe_check"] is None
+
+
+def test_a_line_the_log_must_not_have_fails_the_run(tmp_path):
+    manifest = {"expect_log": ["TAKEOVER:"], "forbid_log": ["Mission failure policy triggered abort", "Abort RTL mode request sent"]}
+    run = make_run(tmp_path, score=SCORE, manifest=manifest)
+    (run / "launch.log").write_text("[mission_executor]: TAKEOVER: the mode went from GUIDED to LOITER\n")
+    summary = result.run_result(run)
+    assert summary["status"] == "OK" and summary["forbid_log"] == {"unwanted": manifest["forbid_log"], "found": []}
+    (run / "launch.log").write_text("[mission_executor]: TAKEOVER: ...\n[mission_executor]: Mission failure policy triggered abort via RTL\n")
+    summary = result.run_result(run)
+    assert summary["status"] == "FAIL" and "must not have: Mission failure policy triggered abort" in summary["reason"]
+    assert summary["forbid_log"]["found"] == ["Mission failure policy triggered abort"]
+    # A run with no forbidden lines named is not looked at for them.
+    assert result.run_result(make_run(tmp_path / "plain", score=SCORE))["forbid_log"] is None

@@ -49,9 +49,9 @@ from judge.geometry import point_in_polygon  # noqa: E402
 from target_placement import latlon_for  # noqa: E402
 
 if __package__ in (None, ""):
-    from scenario.spec import DRIVER_PORT, MIN_REAL_TIME_FACTOR, SENSOR_PROFILES, BuildError, Scenario, load_scenario  # noqa: E402
+    from scenario.spec import ATTEMPT_MISSIONS, ATTEMPT_PORT, DRIVER_PORT, PREFLIGHT_PORT, MIN_REAL_TIME_FACTOR, SENSOR_PROFILES, BuildError, Scenario, load_scenario  # noqa: E402
 else:
-    from .spec import DRIVER_PORT, MIN_REAL_TIME_FACTOR, SENSOR_PROFILES, BuildError, Scenario, load_scenario  # noqa: E402
+    from .spec import ATTEMPT_MISSIONS, ATTEMPT_PORT, DRIVER_PORT, PREFLIGHT_PORT, MIN_REAL_TIME_FACTOR, SENSOR_PROFILES, BuildError, Scenario, load_scenario  # noqa: E402
 
 CONFIG_DIR = REPO / "src" / "drone_mission_demo" / "config"
 LAUNCH_DIR = REPO / "src" / "drone_mission_demo" / "launch"
@@ -280,6 +280,7 @@ _SUN_DIRECTION = re.compile(r'(<light type="directional" name="sun">.*?<directio
 # the Gazebo backend (it takes ranges Gazebo would have to send) and fails the pre-arm check: tried under SIM-05.
 SITL_BASE_PARAMS = {"SIM_TERRAIN": 0}
 RECOVERY_PARM = SIM_DIR / "params" / "recovery.parm"
+FC_BASELINE = REPO / "platform" / "fcu" / "argus_2027.param"  # the 2027 flight-controller baseline (PLT-08)
 
 
 def read_parm(path: Path) -> dict:
@@ -444,6 +445,48 @@ def build_params(scenario: Scenario, shipped: dict, flags_on: bool) -> dict:
     return params
 
 
+def _go(scenario: Scenario, preflight: dict, flags_on: bool, sim_time: bool, sequence, params, run_dir: Path) -> dict:
+    """A flight started by the GO command (PLT-07): its command, and the run's files with every flag back to false.
+
+    The flags reach the flight as they will on the aircraft, through a committed profile, and not through the
+    run's sequence and params files. The profile must turn on what the scenario says is on, no more and no
+    less: the judge and the side tools go by the scenario. Variant off flies `comp_2026`.
+    """
+    if sequence is None or params is None:
+        raise BuildError(f"{scenario.path}: preflight.go needs a flight with a sequence and a params file")
+    name = scenario.preflight["go"]["profile"] if flags_on else "comp_2026"
+    profile = REPO / "profiles" / f"{name}.yaml"
+    listed = _load_yaml(profile, "profile") or {}
+    wanted_flags = sorted(flag for flag, value in scenario.flags.items() if value is True) if flags_on else []
+    wanted_nodes = {node: sorted(flag for flag, value in (flags or {}).items() if value is True) for node, flags in scenario.node_flags.items()} if flags_on else {}
+    wanted_nodes = {node: flags for node, flags in wanted_nodes.items() if flags}
+    have_nodes = {node: sorted(flags) for node, flags in (listed.get("nodes") or {}).items() if flags}
+    if sorted(listed.get("enable") or []) != wanted_flags or have_nodes != wanted_nodes:
+        raise BuildError(f"{scenario.path}: profile '{name}' does not turn on exactly the scenario's flags and node flags (the scenario's are what the run is judged by)")
+    root = sequence.get("mission_sequence", sequence)
+    for flag in scenario.flags:
+        root["features"][flag] = False
+    for node, flags in scenario.node_flags.items():
+        for flag in flags or {}:
+            params[node]["ros__parameters"]["features"][flag] = False
+    command = ["python3", str(REPO / "tools" / "go.py"), "--profile", str(profile), "--sequence", str(run_dir / "sequence.yaml"), "--params", str(run_dir / "params.yaml"),
+               "--detector", scenario.preflight["go"]["detector"], "--baseline", preflight["baseline"], "--fc-url", f"udpin:127.0.0.1:{preflight['port']}",
+               "--log-dir", str(run_dir), "--min-free-gb", "1"]  # fmt: skip
+    for topic, hz in sorted(preflight["cameras"].items()):
+        command += ["--camera", f"{topic}={hz:g}"]
+    if not preflight["cameras"]:
+        command.append("--no-camera")
+    if sim_time:
+        command.append("--sim")
+    attempt = None
+    if scenario.preflight["go"].get("attempt") is not None:
+        if scenario.mission not in ATTEMPT_MISSIONS:
+            raise BuildError(f"{scenario.path}: preflight.go.attempt is for a competition mission ({', '.join(ATTEMPT_MISSIONS)}), not '{scenario.mission}'")
+        command += ["--record", str(run_dir)]  # the bag at <run folder>/bag, recorded by the GO command itself
+        attempt = {"slot": scenario.preflight["go"]["attempt"], "mission": scenario.mission, "port": ATTEMPT_PORT}
+    return {"command": command, "profile": str(profile), "attempt": attempt}
+
+
 # --- the run folder ------------------------------------------------------------------
 
 
@@ -457,6 +500,11 @@ def _driver(scenario: Scenario, site_path: Path, run_dir: Path) -> dict | None:
     command = ["env", "-u", "PYTHONNOUSERSITE", "python3", str(SIM_DIR / f"{tool}.py"), "--site", str(site_path)]
     if tool == "hover":
         command += ["--height", str(float(settings.get("height_m", 10.0))), "--hold", str(float(settings.get("hold_s", 40.0)))]
+    elif tool == "watchdog_check":
+        command += ["--height", str(float(settings.get("height_m", 10.0)))]
+    elif tool == "failsafe_check":
+        # The baseline it holds the autopilot to is the committed file; the scenario's sitl_params start SITL on it.
+        command += ["--failsafe", str(settings["failsafe"]), "--params", str(FC_BASELINE), "--height", str(float(settings.get("height_m", 10.0)))]
     elif tool == "recovery_check":
         # It flies beside the payload bridge, which has the tools port: sim/container/start.sh gives it this one.
         command += ["--run-dir", str(run_dir), "--height", str(float(settings.get("height_m", 5.0))), "--lift", str(float(settings.get("lift_m", 3.0)))]
@@ -591,6 +639,21 @@ def build_run(scenario_path, out_dir=None, seed: int | None = None, variant: str
         for node in FLAG_STARTED_NODES:
             if (scenario.node_flags.get(node) or {}).get(node) is True:
                 launch_arguments[node] = "true"
+    # Lua scripts for the flight controller (PLT-09): checked here, copied into SITL's scripts folder by the sim's start script.
+    fc_scripts = []
+    for name in scenario.fc_scripts:
+        script = REPO / name
+        if not script.is_file():
+            raise BuildError(f"{scenario.path}: fc_scripts names {name}, which is not a file in the repo")
+        fc_scripts.append(str(script))
+    scripting = {"SCR_ENABLE": 1.0} if fc_scripts else {}
+    # The preflight before the flight (PLT-10): the baseline SITL can be held to, and the flags as a profile.
+    preflight, go = None, None
+    if scenario.preflight:
+        preflight = {**scenario.preflight, "baseline": str(run_dir / "fc_baseline.param"), "profile": str(run_dir / "profile.yaml"), "port": PREFLIGHT_PORT}
+    if scenario.preflight.get("go"):
+        go = _go(scenario, preflight, flags_on, sim_time, sequence, params, run_dir)
+        preflight["profile"] = go["profile"]
     manifest = {
         "name": scenario.name,
         "mission": scenario.mission,
@@ -612,6 +675,8 @@ def build_run(scenario_path, out_dir=None, seed: int | None = None, variant: str
             "file": launch,
             "arguments": launch_arguments,
         },
+        "go": go,  # the GO command that starts this flight in place of the launch (PLT-07), or None
+        "attempt": None if go is None else go["attempt"],  # {"slot", "mission", "port"}: the attempt's bundle is made after the landing (PLT-12)
         "driver": _driver(scenario, site_path, run_dir),
         "vehicle": {
             "model": profile["model"],
@@ -629,6 +694,9 @@ def build_run(scenario_path, out_dir=None, seed: int | None = None, variant: str
         "dds_profile": scenario.dds_profile,  # a Fast DDS profile for the container (sim/container/start.sh), or None
         # Text the flight's launch.log must contain (sim/runner/result.py). The lines are the flags-on mission's.
         "expect_log": list(scenario.expect_log) if flags_on else [],
+        "forbid_log": list(scenario.forbid_log) if flags_on else [],  # and text it must not contain
+        "fc_scripts": fc_scripts,  # Lua scripts SITL runs, flags on or off (sim/container/start.sh copies them in)
+        "preflight": preflight,  # what the preflight must say before this flight (sim/preflight_check.py), or None
         "target": "target" in truth,  # false: nothing for the projection check to compare with (sim/projection_check.py)
         "expected_missions": [str(entry.get("name")) for entry in root.get("missions", [])],
         "wind": scenario.wind,
@@ -647,8 +715,13 @@ def build_run(scenario_path, out_dir=None, seed: int | None = None, variant: str
     # With something to let go or take hold of, the flight controller gets the sim's gripper and sprayer outputs.
     # A flight of the recovery vehicle gets the recovery parameters (sim/params/recovery.parm); the scenario's own come last.
     recovery = read_parm(RECOVERY_PARM) if scenario.sensor_profile == "recovery" else {}
-    sitl = {**SITL_BASE_PARAMS, **(payload_bridge.SITL_PARAMS if bridge else {}), **recovery, **scenario.sitl_params}
+    sitl = {**SITL_BASE_PARAMS, **(payload_bridge.SITL_PARAMS if bridge else {}), **recovery, **scripting, **scenario.sitl_params}
     (run_dir / "sitl.parm").write_text("".join(f"{name} {value:g}\n" for name, value in sitl.items()))
+    if preflight is not None:
+        sim_baseline = [line for line in FC_BASELINE.read_text().splitlines() if line and not line.startswith(("#", "RNGFND1_"))]
+        (run_dir / "fc_baseline.param").write_text("# platform/fcu/argus_2027.param without the rangefinder's lines: SITL's rangefinder is its own.\n" + "\n".join(sim_baseline) + "\n")
+        on = [flag for flag, value in scenario.flags.items() if value is True] if flags_on else []
+        (run_dir / "profile.yaml").write_text("description: this run's flags, as a profile\nenable: [" + ", ".join(on) + "]\n")
     if sequence is not None:
         (run_dir / "sequence.yaml").write_text(header + yaml.safe_dump(sequence, sort_keys=False))
         (run_dir / "params.yaml").write_text(header + yaml.safe_dump(params, sort_keys=False))

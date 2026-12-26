@@ -58,6 +58,10 @@ else:
 MIN_REAL_TIME_FACTOR = 0.8
 
 
+# Driver tools whose own report decides the run with the judge: {tool: what it is called in a reason}.
+DRIVER_REPORTS = {"failsafe_check": "failsafe check", "watchdog_check": "watchdog check"}
+
+
 def _read_json(path: Path):
     try:
         return json.loads(path.read_text())
@@ -89,6 +93,8 @@ def headline(score: dict) -> str:
     if mission == "geofence":
         if not details.get("passed"):
             return "fence not held"
+        if details.get("held"):
+            return f"held {details['held']['closest_m']:.2f} m inside the fence for {details['held']['held_s']:.0f} s"
         delay = details.get("response_delay_s")
         when = "stopped before the line" if delay is None else f"response {delay:+.2f} s from the line"
         return f"{when}, {details.get('max_excursion_m', 0.0):.2f} m outside"
@@ -127,6 +133,11 @@ def run_result(run_dir: Path) -> dict:
         "expect_log": None,
         "loc_check": None,
         "recovery_cv_check": None,
+        "failsafe_check": None,
+        "watchdog_check": None,
+        "preflight_check": None,
+        "attempt_check": None,
+        "forbid_log": None,
         "flight_s": None,
         "notes": [],
         "fence_breaches": [],
@@ -208,6 +219,14 @@ def run_result(run_dir: Path) -> dict:
         result.update(status="INVALID", reason=flight.get("reason", "the scenario could not be flown as written"))
     elif outcome == "NEVER_ARMED":
         result.update(status="NEVER_ARMED", reason="the vehicle did not arm")
+    elif outcome == "NOT_STARTED":
+        # The GO command (PLT-07) ended without starting a flight. That is the right end of a scenario whose
+        # preflight must say NO-GO, and of no other: the vehicle was watched and did not arm.
+        expected = (manifest.get("preflight") or {}).get("expect")
+        if expected == "NO-GO" and flight.get("launch_exit_code") == 1:
+            result.update(status="OK", reason="")
+        else:
+            result.update(status="FAIL", reason=f"the GO command started no flight (exit code {flight.get('launch_exit_code')}) where the scenario expects {expected}")
     elif score is None:
         result["reason"] = "the flight ran but was not scored"
     elif outcome == "TIMEOUT":
@@ -279,6 +298,37 @@ def run_result(run_dir: Path) -> dict:
             result.update(status="INVALID", reason="the run had the recovery detector on but left no check of it (recovery_cv_check.json)")
         elif result["status"] == "OK" and not result["recovery_cv_check"]["passed"]:
             result.update(status="FAIL", reason="the recovery detector missed a pass line: " + "; ".join(result["recovery_cv_check"].get("problems") or ["no reason given"]))
+    if manifest.get("preflight"):
+        # The preflight was run before the flight (PLT-10): the run counts only if it said what the scenario expects.
+        report = _read_json(run_dir / "preflight_check.json")
+        result["preflight_check"] = report
+        if result["status"] == "OK" and report is None:
+            result.update(status="INVALID", reason="the scenario says what the preflight must say but the run left no check of it (preflight_check.json)")
+        elif result["status"] == "OK" and not report.get("passed"):
+            result.update(status="FAIL", reason="the preflight check failed: " + (report.get("problem") or "no reason given"))
+    if manifest.get("mission") == "geofence" and manifest.get("go") and result["status"] == "OK" and not ((score or {}).get("details") or {}).get("passed"):
+        # The fence demonstration flown by the mission stack (OPS-02): no tool's exit code says whether the fence
+        # answered, so the judge's verdict on the true position is what the run counts by.
+        notes = [note for note in (score or {}).get("notes") or [] if note.startswith("geofence:")]
+        result.update(status="FAIL", reason="the fence did not answer the demonstration: " + ("; ".join(notes) or "the geofence judge did not pass the run"))
+    if manifest.get("attempt"):
+        # The attempt's bundle was made after the landing (PLT-12): the run counts only if it is whole.
+        report = _read_json(run_dir / "attempt_check.json")
+        result["attempt_check"] = report
+        if result["status"] == "OK" and report is None:
+            result.update(status="INVALID", reason="the scenario makes an attempt's bundle but the run left no check of it (attempt_check.json)")
+        elif result["status"] == "OK" and not report.get("passed"):
+            result.update(status="FAIL", reason="the attempt's bundle is not whole: " + "; ".join(report.get("problems") or ["no reason given"]))
+    tool = (manifest.get("driver") or {}).get("tool")
+    if tool in DRIVER_REPORTS:
+        # Flown by a check of the flight controller (PLT-08's failsafes, PLT-09's watchdog): the hover judge only says
+        # the vehicle stayed near and came down; the check's own verdict says whether what it is for was shown.
+        report = _read_json(run_dir / f"{tool}.json")
+        result[tool] = report
+        if result["status"] == "OK" and report is None:
+            result.update(status="INVALID", reason=f"the flight was flown by the {DRIVER_REPORTS[tool]} but left no report ({tool}.json)")
+        elif result["status"] == "OK" and not report.get("passed"):
+            result.update(status="FAIL", reason=f"the {DRIVER_REPORTS[tool]} failed: " + (report.get("problem") or "no reason given"))
     wanted = [str(line) for line in manifest.get("expect_log") or []]
     if wanted:
         # A flight can pass its judge without doing what the scenario is there to show (a height guard that never
@@ -291,6 +341,17 @@ def run_result(run_dir: Path) -> dict:
         result["expect_log"] = {"wanted": wanted, "missing": missing}
         if missing and result["status"] == "OK":
             result.update(status="FAIL", reason="the mission's log has no line with: " + "; ".join(missing))
+    unwanted = [str(line) for line in manifest.get("forbid_log") or []]
+    if unwanted:
+        # The other half: something the flight is there to show did not happen (a latched-out executor asked for no mode).
+        try:
+            log = (run_dir / "launch.log").read_text(errors="replace")
+        except OSError:
+            log = ""
+        found = [line for line in unwanted if line in log]
+        result["forbid_log"] = {"unwanted": unwanted, "found": found}
+        if found and result["status"] == "OK":
+            result.update(status="FAIL", reason="the mission's log has a line it must not have: " + "; ".join(found))
     return result
 
 

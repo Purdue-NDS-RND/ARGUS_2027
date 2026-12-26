@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sys
 from dataclasses import dataclass, field
+import re
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -20,7 +21,7 @@ KEYS = {
     "description", "mission", "site", "seed", "timeout_s", "sequence", "params", "launch",
     "config", "targets", "payload", "bucket", "coordinate_error", "flags", "node_flags", "objects", "waypoints",
     "wind", "gps_events", "sun", "sensor_profile", "sitl_params", "judge", "list_file", "driver", "sim_time",
-    "sensor_check", "truth_poses", "dds_profile", "survey", "expect_log", "grab_refusals",
+    "sensor_check", "truth_poses", "dds_profile", "survey", "expect_log", "grab_refusals", "forbid_log", "fc_scripts", "preflight",
 }  # fmt: skip
 REQUIRED = ("mission", "site")
 # Fast DDS profiles a scenario may ask for (`dds_profile`): sim/config/fastdds_<name>.xml. Asked for only by
@@ -32,9 +33,14 @@ DDS_PROFILES = ("large_frames",)
 DRIVERS = {
     "fence_check": {"speed_mps", "height_m"},
     "hover": {"height_m", "hold_s"},
+    # PLT-08: trip one of the baseline's failsafes and measure the answer (sim/failsafe_check.py).
+    "failsafe_check": {"failsafe", "height_m"},
+    # PLT-09: stop the setpoints and time the flight controller's watchdog (sim/watchdog_check.py).
+    "watchdog_check": {"height_m"},
     # REC-8's check of the recovery sim itself: grab the bucket, lift it, bring it back.
     "recovery_check": {"height_m", "lift_m", "carry_speed_mps", "shaped", "attach_check", "return_frame", "return_target", "set_down_rule"},  # REC-4: shaping, attach check. REC-7: the way back's frame, the set-down by rule
 }
+FAILSAFES = ("battery", "radio", "ground_station")  # what failsafe_check can trip (sim/failsafe_check.py WATCHED)
 DRIVER_PORT = 14554  # a driver that flies beside the payload bridge has a MAVLink port of its own: the bridge has the tools port
 
 OBJECT_KINDS = {
@@ -115,6 +121,9 @@ class Scenario:
     waypoints: dict | None
     survey: dict | None  # a survey mission's search area, in metres from the take-off point (LOC-3)
     expect_log: list  # text the mission's log must contain when the flight is flown with the scenario's flags on
+    forbid_log: list  # text it must not contain then
+    fc_scripts: list  # Lua scripts the flight controller runs (repo paths), in both variants: SITL loads them at start
+    preflight: dict  # {} or {"expect": "GO"|"NO-GO", "failed": [...], "cameras": {topic: Hz}}: the preflight is run before the flight and must say this; with "go", the GO command starts the flight
     wind: dict
     gps_events: list
     sun: dict | None  # None: the base world's light, as in the 2026 sim
@@ -137,6 +146,48 @@ def _mapping(data: dict, key: str, where: str) -> dict:
     if not isinstance(value, dict):
         raise BuildError(f"{where}: {key} must be a mapping")
     return value
+
+
+PREFLIGHT_CHECKS = ("params", "fence", "gps", "ekf", "rangefinder", "cameras", "engine", "timesync", "disk", "battery", "profile")  # drone_utils/preflight.py CHECKS
+GO_DETECTORS = ("none", "target_cv")
+PROFILES = Path(__file__).resolve().parents[2] / "profiles"
+ATTEMPT_PORT = 14556  # and one for pulling the flight controller's log after the landing (PLT-12)
+ATTEMPT_MISSIONS = ("localisation", "drop", "delivery", "recovery", "waypoint_navigation", "time_trial", "geofence")  # tools/bundle_attempt.py EXPECTED
+PREFLIGHT_PORT = 14555  # a MAVLink output of its own, for the preflight's reading of the flight controller's parameters
+
+
+def _preflight(data: dict, where: str) -> dict:
+    """The scenario's `preflight`: what the preflight must say before this flight. {} when it is not asked for."""
+    wanted = _mapping(data, "preflight", where)
+    if not wanted:
+        return {}
+    extra = sorted(set(wanted) - {"expect", "failed", "cameras", "go"})
+    if extra:
+        raise BuildError(f"{where}: preflight has unknown setting(s) {', '.join(map(str, extra))}")
+    if wanted.get("expect") not in ("GO", "NO-GO"):
+        raise BuildError(f"{where}: preflight.expect is GO or NO-GO")
+    failed = wanted.get("failed") or []
+    if not isinstance(failed, list) or not all(name in PREFLIGHT_CHECKS for name in failed) or (wanted["expect"] == "GO") != (not failed):
+        raise BuildError(f"{where}: preflight.failed lists the checks that must be NO-GO (of: {', '.join(PREFLIGHT_CHECKS)}): none with GO, at least one with NO-GO")
+    cameras = wanted.get("cameras") or {}
+    if not isinstance(cameras, dict) or not all(isinstance(topic, str) and topic.startswith("/") and isinstance(hz, (int, float)) and not isinstance(hz, bool) and hz > 0 for topic, hz in cameras.items()):
+        raise BuildError(f"{where}: preflight.cameras maps an image topic to the rate it must have, in Hz")
+    checked = {"expect": wanted["expect"], "failed": list(failed), "cameras": {topic: float(hz) for topic, hz in cameras.items()}}
+    if "go" in wanted:
+        # The flight is started by the GO command (tools/go.py, PLT-07), which runs the preflight itself and
+        # launches only on GO: {profile: <a committed profile's name>, detector: none | target_cv}.
+        go = wanted["go"]
+        if not isinstance(go, dict) or set(go) - {"profile", "detector", "attempt"} or not isinstance(go.get("profile"), str) or go.get("detector", "none") not in GO_DETECTORS:
+            raise BuildError(f"{where}: preflight.go has profile (a name under profiles/) and detector ({' or '.join(GO_DETECTORS)})")
+        # attempt: <slot>: the GO command records the flight's bag, and after the landing the flight controller's
+        # log is pulled and the attempt's bundle is made and checked (PLT-12; sim/attempt_check.py).
+        slot = go.get("attempt")
+        if slot is not None and not (isinstance(slot, (str, int)) and not isinstance(slot, bool) and re.fullmatch(r"[a-z0-9][a-z0-9_]*", str(slot))):
+            raise BuildError(f"{where}: preflight.go.attempt is the attempt's slot: a number or a short name (lower case, digits, underscores)")
+        if not (PROFILES / f"{go['profile']}.yaml").is_file():
+            raise BuildError(f"{where}: preflight.go.profile names '{go['profile']}', and there is no profiles/{go['profile']}.yaml")
+        checked["go"] = {"profile": go["profile"], "detector": go.get("detector", "none"), "attempt": None if slot is None else str(slot)}
+    return checked
 
 
 def _check_object(item, index: int, where: str) -> dict:
@@ -218,6 +269,8 @@ def parse_scenario(data, path: Path) -> Scenario:
     else:
         if not isinstance(driver, dict) or driver.get("tool") not in DRIVERS:
             raise BuildError(f"{where}: driver needs a tool, one of: {', '.join(DRIVERS)}")
+        if driver["tool"] == "failsafe_check" and driver.get("failsafe") not in FAILSAFES:
+            raise BuildError(f"{where}: driver failsafe_check needs a failsafe, one of: {', '.join(FAILSAFES)}")
         extra = sorted(str(key) for key in set(driver) - {"tool"} - DRIVERS[driver["tool"]])
         if extra:
             raise BuildError(f"{where}: driver {driver['tool']} has unknown setting(s) {', '.join(extra)}")
@@ -281,6 +334,12 @@ def parse_scenario(data, path: Path) -> Scenario:
     expect_log = data.get("expect_log") or []
     if not isinstance(expect_log, list) or not all(isinstance(line, str) and line.strip() for line in expect_log):
         raise BuildError(f"{where}: expect_log is a list of pieces of text the mission's log must contain")
+    forbid_log = data.get("forbid_log") or []
+    if not isinstance(forbid_log, list) or not all(isinstance(line, str) and line.strip() for line in forbid_log):
+        raise BuildError(f"{where}: forbid_log is a list of pieces of text the mission's log must not contain")
+    fc_scripts = data.get("fc_scripts") or []
+    if not isinstance(fc_scripts, list) or not all(isinstance(name, str) and name.endswith(".lua") for name in fc_scripts):
+        raise BuildError(f"{where}: fc_scripts is a list of .lua files, as paths from the repo's top")
 
     dds_profile = data.get("dds_profile")
     if dds_profile is not None and dds_profile not in DDS_PROFILES:
@@ -308,6 +367,9 @@ def parse_scenario(data, path: Path) -> Scenario:
         waypoints=waypoints,
         survey=survey,
         expect_log=list(expect_log),
+        forbid_log=list(forbid_log),
+        fc_scripts=list(fc_scripts),
+        preflight=_preflight(data, where),
         wind=_check_wind(_mapping(data, "wind", where), where),
         gps_events=gps_events,
         sun={"elevation_deg": float(sun.get("elevation_deg", 60.0)), "azimuth_deg": float(sun.get("azimuth_deg", 180.0))} if sun else None,
