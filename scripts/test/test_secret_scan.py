@@ -176,7 +176,8 @@ def test_push_to_main_is_not_applicable_and_no_origin_main_is_a_skip(repo):
 def test_command_line_runs_on_this_repo():
     done = subprocess.run([sys.executable, str(ROOT / "scripts" / "secret_scan.py")], capture_output=True, text=True, cwd=ROOT)
     assert done.returncode in (0, 3), done.stdout + done.stderr  # 3: a checkout without origin/main
-    assert "secrets" in done.stdout or "SKIP" in done.stdout
+    # The third is a push to main, where check.sh runs after a merge: the pull request was scanned.
+    assert "secrets" in done.stdout or "SKIP" in done.stdout or "secret_scan: n/a" in done.stdout
 
 
 def test_check_sh_runs_the_scan():
