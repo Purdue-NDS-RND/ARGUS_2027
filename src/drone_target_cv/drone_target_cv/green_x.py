@@ -100,8 +100,9 @@ NARROWEST_ARM_M = 0.08
 THIN_MIN_SPECK_PX = 12  # in the thin arms' green: a smaller patch of green is noise, not a piece of an arm
 THIN_MIN_PIECE_SHARE = 0.1  # of the largest piece of green in a mat: a smaller one is not a piece of an arm
 THIN_RIM_PX = 3  # looking for narrow arms: green this near a mat's edge is the grass beside it
-EDGE_PX = 3  # an X with green this near the picture's edge is not wholly in the picture,
-HALVES_ALIKE = 0.8  # nor is one whose shortest half arm is under this share of its longest
+TIP_CLEAR_PX = 3  # an arm ends where the next this many pixels along it are in the picture and not green (the mat goes on 0.25 m past a tip),
+TIP_SEARCH_PX = 8  # looked for from just inside where the arm's pixels stop to this far past it
+HALVES_ALIKE = 0.8  # and an X is wholly in the picture when all four arms end so and its shortest half arm is at least this share of its longest
 NARROW_UNDER_M = 0.4  # arms that read this wide or wider are the 0.5 m mat's, and are handled as they always were; narrower ones are "narrow"
 NARROW_RINGS = (1.3, 2.0)  # round a bucket on narrow arms: two circles, this many times the largest circle in the arms about it
 NARROW_RING_SAMPLES = 180
@@ -280,11 +281,18 @@ def _bucket(image: np.ndarray, hsv: np.ndarray, green: np.ndarray, centre: np.nd
     window = hsv[y0:y1, x0:x1]
     white = (window[:, :, 1] <= WHITE_MAX_SATURATION) & (window[:, :, 2] >= WHITE_OVER_ARM * arm_value)
     other = ~white & ~(green[y0:y1, x0:x1] > 0)
-    if expected > width:
+    if arm_m < NARROW_UNDER_M:
         # Narrow arms from high up: where they cross, and along their edges, the picture's pixels are the arms'
         # green blended with the mat, too pale for the green and too coloured for the white. That is not a bucket.
         other &= ~((window[:, :, 0] >= GREEN_HUE[0]) & (window[:, :, 0] <= GREEN_HUE[1]))
+        # And the bucket's shadow, which on wide arms falls on the arm's green and is not seen, lies on the white
+        # beside the bucket: grey, joined to it, and half its size. The bucket is coloured, as the near search
+        # has it; its handle's bar across it, which is not, is closed over.
+        other &= (window[:, :, 1] >= NEAR_MIN_SATURATION) & (window[:, :, 2] >= GREEN_MIN_VALUE)
     other = cv2.morphologyEx(other.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    if arm_m < NARROW_UNDER_M:
+        bar = max(3, int(round(0.15 * expected))) | 1
+        other = cv2.morphologyEx(other, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (bar, bar)))
     contours, _ = cv2.findContours(other, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     best = None
     for contour in contours:
@@ -385,6 +393,9 @@ def _near_bucket(image: np.ndarray, hsv: np.ndarray, green: np.ndarray, white: n
     if green_share < NEAR_MIN_GREEN_SHARE * arm_m / WIDEST_ARM_M or white_share < NEAR_MIN_WHITE_SHARE or green_share + white_share < NEAR_MIN_MAT_SHARE:
         return None
     mat = ((green > 0) | (white > 0)).astype(np.uint8)
+    # What the blob must stand on. On narrow arms the bucket's shadow lies on the white beside it (on wide arms it
+    # falls on the arm's green, and is green still): the mat's white in shade, grey, is mat there too.
+    ground = mat if arm_m >= NARROW_UNDER_M else (mat | ((hsv[:, :, 1] <= WHITE_MAX_SATURATION) & (hsv[:, :, 2] >= GREEN_MIN_VALUE)).astype(np.uint8))
     other = ((mat == 0) & (hsv[:, :, 1] >= NEAR_MIN_SATURATION) & (hsv[:, :, 2] >= GREEN_MIN_VALUE)).astype(np.uint8)
     other = cv2.morphologyEx(other, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     # The handle's bar (and a hook's rod) lies across the bucket, nearer the camera and so wider than it is: the two
@@ -411,7 +422,7 @@ def _near_bucket(image: np.ndarray, hsv: np.ndarray, green: np.ndarray, white: n
         around = int(np.count_nonzero(ring))
         if around < 20:
             continue
-        ring_share = float(np.count_nonzero(ring & mat)) / around
+        ring_share = float(np.count_nonzero(ring & ground)) / around
         if ring_share < NEAR_MIN_RING:
             continue
         # On the crossing, and a bucket's size against the arm: the arms with the blob's own hole filled, and the
@@ -482,11 +493,35 @@ def _handle(image: np.ndarray, middle: np.ndarray, diameter: float):
     return None if best is None else (best[1], best[2])
 
 
-def _judge(arms: np.ndarray, hsv: np.ndarray, scale: float, rng: np.random.Generator, known_arm_m: Optional[float] = None, whole: bool = False):
+def _ends_there(green: np.ndarray, centre: np.ndarray, direction: np.ndarray, reach: float) -> bool:
+    """Whether an arm that reaches `reach` pixels from the crossing along `direction` ends there, in the picture.
+
+    `green` is all the picture's green, not the pixels judged. An arm cut by the picture's edge runs on to the
+    edge, and one whose pixels were trimmed short of the edge runs on past them: neither ends. A tip has the
+    mat's white beyond it.
+    """
+    high, wide = green.shape
+    across = np.array([-direction[1], direction[0]])
+    clear = 0
+    for step in range(max(0, int(reach) - 2), int(reach) + TIP_SEARCH_PX + TIP_CLEAR_PX + 1):
+        seen = False
+        for side in (-1.0, 0.0, 1.0):
+            x, y = (int(round(value)) for value in centre + step * direction + side * across)
+            if not (0 <= x < wide and 0 <= y < high):
+                return False  # the picture ends before the arm is seen to
+            seen = seen or bool(green[y, x])
+        clear = 0 if seen else clear + 1
+        if clear >= TIP_CLEAR_PX:
+            return True
+    return False
+
+
+def _judge(arms: np.ndarray, hsv: np.ndarray, scale: float, rng: np.random.Generator, known_arm_m: Optional[float] = None, whole: bool = False, green_all: Optional[np.ndarray] = None):
     """Whether the green pixels of `arms` (a boolean mask) are an X: (XDetection, crossing, arm width, arm brightness, the arm's width in metres) or None.
 
     `known_arm_m` is the arm's width in metres when it is known from earlier pictures; without it the picture's
-    own measure is used. `whole` says that all four tips are in `arms`.
+    own measure is used. `whole` says that `arms` is green a mat shuts in, which a whole X is; whether all four
+    tips are really in the picture is then read off `green_all`, all the picture's green.
     """
     area = int(arms.sum())
     if area < MIN_BLOB_SHARE * arms.size:
@@ -528,13 +563,14 @@ def _judge(arms: np.ndarray, hsv: np.ndarray, scale: float, rng: np.random.Gener
     measured_m = min(WIDEST_ARM_M, max(NARROWEST_ARM_M, ARM_SPAN_M * width / (2.0 * max(max(halves), 1.0))))
     if whole:
         # Narrow arms lie inside the white's own margin, and one running out of the picture still counts as shut
-        # in. The X itself says: its four half arms are alike, and no pixel of an arm is at the picture's edge.
-        # (The mat's rim may be there: it is not an arm.)
-        every = np.stack([columns, rows], axis=1).astype(float)
-        on_arms = every[(_distance_to(every, *one) <= band) | (_distance_to(every, *two) <= band)]
-        high, wide = arms.shape
-        at_edge = bool(((on_arms[:, 0] < EDGE_PX) | (on_arms[:, 0] >= wide - EDGE_PX) | (on_arms[:, 1] < EDGE_PX) | (on_arms[:, 1] >= high - EDGE_PX)).any())
-        whole = not at_edge and min(halves) >= HALVES_ALIKE * max(halves)
+        # in; hovering over the crossing, the picture cuts all four alike. The green itself says: each of the four
+        # arms ends in the picture, with mat beyond its tip, and the four half arms are alike.
+        ends = green_all is not None and all(
+            _ends_there(green_all, centre, sign * direction, half)
+            for (_origin, direction), pair in zip((one, two), (halves[:2], halves[2:]))
+            for sign, half in zip((1.0, -1.0), pair)
+        )
+        whole = bool(ends) and min(halves) >= HALVES_ALIKE * max(halves)
     arm_m = measured_m if known_arm_m is None else known_arm_m
     if arm_m >= NARROW_UNDER_M:
         arm_m = WIDEST_ARM_M  # the mat the detector was built on: every size that goes by the arm is as it was
@@ -732,7 +768,7 @@ def detect(image: np.ndarray, seed: int = 0, arm_width_m: Optional[float] = None
         if for_narrow and thin is None:
             thin = _thin_green(raw_green)
         for arms in candidates(thin if for_narrow else green, white):
-            judged = _judge(arms, hsv, scale, rng, known, whole)
+            judged = _judge(arms, hsv, scale, rng, known, whole, raw_green)
             if judged is not None and (best is None or judged[0].score > best[0].score):
                 best = judged
         if best is not None:
@@ -745,7 +781,7 @@ def detect(image: np.ndarray, seed: int = 0, arm_width_m: Optional[float] = None
             # mat seen earlier), a narrow X would never be seen and the memory never put right: a whole X is looked
             # for once the narrow way, and read by itself, as with nothing remembered.
             for arms in _enclosed_thin(_thin_green(raw_green), white):
-                judged = _judge(arms, hsv, scale, rng, None, True)
+                judged = _judge(arms, hsv, scale, rng, None, True, raw_green)
                 if judged is not None and (best is None or judged[0].score > best[0].score):
                     best = judged
             if best is not None:
