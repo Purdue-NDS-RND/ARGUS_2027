@@ -401,6 +401,16 @@ sim/run_scenarios.sh drop/release
 sim/run_scenarios.sh drop/release_wind
 ```
 
+## Recovery
+
+The recovery vehicle is the sensor profile `recovery` (model `iris_recovery`): the delivery profile's downward camera, a flow camera (320 x 200 at 20 Hz, so that a laptop keeps the sim near real time) and a hook, a rod on a damped two-axis joint under the body. A scenario that flies it gets the parameters in `sim/params/recovery.parm`, and its bucket's joint is made to the hook: taken hold of, the bucket hangs from it and swings. The hook's numbers (`HOOK` in `sim/sensor_profiles.py`) are the sim's own until the mechanical team gives the mechanism's.
+
+`recovery/hook_check` proves these parts together before there is a recovery mission: `sim/recovery_check.py` flies the vehicle itself, told where the bucket is, grabs it, lifts it, carries it to the takeoff point at 1 m/s, sets it down and lets go, and the recovery judge scores it. It flies beside the payload bridge on a MAVLink port of its own (14554).
+
+```bash
+sim/run_scenarios.sh recovery/hook_check --seeds 1 --variants on
+```
+
 ## Sensors
 
 The vehicle comes in four camera profiles, all generated from one template (`sim/models/iris_camera.sdf.template`) by `sim/sensor_profiles.py` (SIM-05). A scenario picks one with `sensor_profile:`.
@@ -430,6 +440,22 @@ sim/run_scenarios.sh hover/survey_camera --seeds 1 --variants on   # the pass fl
 
 The rangefinder is SITL's, from the default parameters (`RNGFND1_TYPE 1`): it reads the height above the flat ground and sees no bucket or target. On sim-time runs MAVROS starts with the sim's own plugin list, `sim/config/mavros_sim.yaml`: the flight's twelve plugins plus `optical_flow`, `vision_pose`, `vision_speed` and `distance_sensor`. Wall-time runs start MAVROS as in 2026.
 
+### Large frames (`dds_profile`)
+
+A 1280 x 720 frame is 2.8 MB and a 4K one 25 MB; on Fast DDS's built-in transports a best-effort subscriber loses about half of them. A scenario that carries such frames says `dds_profile: large_frames`, and its camera bridge, the process that publishes the frames, then runs Fast DDS with `sim/config/fastdds_large_frames.xml` (a 256 MB shared-memory segment). Only the bridge: a subscriber reads a frame from its publisher's segment, and a segment that size for every process does not fit the container's 1 GB of shared memory. `hover/survey_camera` and `hover/still4k_camera` do; scenarios on the 640 x 360 delivery camera do not need it and do not get it.
+
+## Surveys
+
+`survey: {mission, area, boundary}` gives a `search_pattern` mission its search area: the corners in metres east and north of the take-off point, written into the mission's `search_area` as latitude and longitude, with the site's flight boundary as its `flight_boundary` when `boundary: true`. The mission plans its own tracks; `waypoints:` naming the same mission lists where their ends should be, for the judge only (`waypoint_navigation/survey`).
+
+`expect_log:` lists pieces of text the mission's log (`launch.log`) must contain when the flight is flown with the scenario's flags on. A run that would otherwise be OK is FAIL without them, and the report names the missing ones. The survey scenarios use it because a survey passes its track ends whether or not its height guard acted: `survey_dip` and `survey_abort` expect the guard's lines, `survey_budget` the time budget's.
+
+```bash
+sim/run_scenarios.sh waypoint_navigation/survey --seeds 1 --variants on
+```
+
+The localisation node flies beside the survey in `waypoint_navigation/survey_pipeline`: the scenario turns the node's flags on (`node_flags: {loc_node: {loc_node: true, sim_oracle_detector: true}}`), which also starts the node (`loc_node:=true` to `search_pattern_demo.launch.py`), and asks for `truth_poses: true`. The build writes `oracle_objects.json` into the run folder, the true objects with their classes and sizes, and names it in the node's params: the sim's oracle detector reports those through the camera model. `sim/loc_check.py` runs beside the flight and writes `loc_check.json`: the pipeline started and stopped, at least 8 frames a second, frames no older than 250 ms at their turn, no faulted frame, 90% of boxes put on the ground, every class on the field reported. The report has a "Localisation pipeline" row. With `marker_tracker: true` among the node's flags the check also holds the tracker's last `/loc/tracks` message to the scenario's true markers: one listed track within 1 m of each numbered marker inside the corner markers, none without a marker, and a marker outside the corners tracked and marked outside.
+
 ## GPS faults
 
 Two different things can be wrong with GPS in a scenario (SIM-04):
@@ -445,6 +471,8 @@ gps_events:
 ```
 
 Without `for_s` a fault stays until a `clear`. The injector asks the running SITL which parameter names it has (`SIM_GPS_GLITCH_X` in ArduPilot 4.6, `SIM_GPS1_GLTCH_X` later) and stops if it finds neither. It listens on a MAVLink port of its own (UDP 14553), which the sim opens only for runs with `gps_events`, so it can run beside a driver or the payload bridge. When the flight ends it puts every parameter back.
+
+One kind is not a GPS fault: `{at_s, kind: rangefinder, scale, for_s}` makes the rangefinder read `scale` times the true range (SITL's `SIM_SONAR_SCALE`, asked for only by a scenario with such an event). The sim's rangefinder is SITL's own, over flat ground, and sees nothing in the Gazebo world, so this is how a height above the ground is made to dip: `waypoint_navigation/survey_dip` and `survey_abort` fly the survey's height guard with it. The height check beside the flight counts the heights of that time and does not judge them.
 
 The run folder gets `gps_events.jsonl` and `gps_events.json`, and the report a "GPS faults" row. For each glitch the injector watches the raw GPS fix: it must show the step, to within 0.5 m, inside a second. A run whose events were not all made, or whose glitch did not show, is INVALID: it is not counted as a flight with faults.
 

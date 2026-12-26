@@ -36,6 +36,8 @@ FLAG_REQUIRES: Dict[str, Tuple[str, ...]] = {
     # The delivery's soft set-down (CEN-05) comes down on the estimator's track through the centring, and its
     # contact rule reads the rangefinder the height estimator keeps.
     "delivery_soft_set_down": ("use_target_estimator", "centre_on_estimator", "use_height_estimator"),
+    # The survey mission (LOC-3) keeps its height with the guard (LOC-1), which watches the height estimator's height.
+    "survey_search": ("use_height_estimator",),
     # Smart re-acquisition (CEN-06) climbs by the lost track's uncertainty, over where the centring last had it.
     "smart_reacquire": ("use_target_estimator", "centre_on_estimator"),
     # Centring on the estimator (CEN-01) steers on its track of the target.
@@ -44,6 +46,11 @@ FLAG_REQUIRES: Dict[str, Tuple[str, ...]] = {
     "centring_retune": ("centre_on_estimator",),
     # The near-field ring fit (CEN-13) is a second source of the bullseye for the estimator.
     "use_ring_fit": ("use_target_estimator",),
+    # The recovery mission (REC-2) flies on the estimator's track of the bucket and on the height estimator's height.
+    "package_recovery": ("use_target_estimator", "use_height_estimator"),
+    # Its swing shaping (REC-4) and its GPS-untrusted mode (REC-7) are the recovery mission's own.
+    "swing_shaping": ("package_recovery",),
+    "recovery_gps_untrusted": ("package_recovery",),
     # The height estimator (CEN-03) corrects each rangefinder reading with the
     # tilt the vehicle had at that moment, from the pose history (FND-04).
     "use_height_estimator": ("use_frame_time_pose",),

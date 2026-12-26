@@ -35,6 +35,10 @@ from inject import read_gps_events, summary_line as gps_line  # noqa: E402
 from inject import wanted as gps_events_wanted  # noqa: E402
 from sensor_check import read_sensor_check, summary_lines as sensor_lines  # noqa: E402
 from sensor_check import wanted as sensor_check_wanted  # noqa: E402
+from loc_check import read_loc_check, summary_lines as loc_lines  # noqa: E402
+from loc_check import wanted as loc_check_wanted  # noqa: E402
+from recovery_cv_check import read_check as read_recovery_cv_check, summary_lines as recovery_cv_lines  # noqa: E402
+from recovery_cv_check import wanted as recovery_cv_check_wanted  # noqa: E402
 from payload_bridge import wanted as bridge_wanted  # noqa: E402
 from projection_check import read_projection_check  # noqa: E402
 from wind import read_wind, tilt_problem  # noqa: E402
@@ -120,6 +124,9 @@ def run_result(run_dir: Path) -> dict:
         "payload_bridge": None,
         "sensor_check": None,
         "gps_events": None,
+        "expect_log": None,
+        "loc_check": None,
+        "recovery_cv_check": None,
         "flight_s": None,
         "notes": [],
         "fence_breaches": [],
@@ -258,6 +265,32 @@ def run_result(run_dir: Path) -> dict:
         result.update(status="INVALID", reason=f"real-time factor {rtf:.2f} is below {MIN_REAL_TIME_FACTOR}: the sim ran too slowly for the result to count")
     else:
         result["status"] = "OK"
+    if loc_check_wanted(manifest):
+        # Beside a flight with the localisation node on: a run that is otherwise OK counts only with its check passed.
+        result["loc_check"] = read_loc_check(run_dir)
+        if result["status"] == "OK" and result["loc_check"] is None:
+            result.update(status="INVALID", reason="the run had the localisation node on but left no check of its pipeline (loc_check.json)")
+        elif result["status"] == "OK" and not result["loc_check"]["passed"]:
+            result.update(status="FAIL", reason="the localisation pipeline missed a pass line: " + "; ".join(result["loc_check"].get("problems") or ["no reason given"]))
+    if recovery_cv_check_wanted(manifest):
+        # Beside a flight with the recovery detector on: a run that is otherwise OK counts only with its check passed.
+        result["recovery_cv_check"] = read_recovery_cv_check(run_dir)
+        if result["status"] == "OK" and result["recovery_cv_check"] is None:
+            result.update(status="INVALID", reason="the run had the recovery detector on but left no check of it (recovery_cv_check.json)")
+        elif result["status"] == "OK" and not result["recovery_cv_check"]["passed"]:
+            result.update(status="FAIL", reason="the recovery detector missed a pass line: " + "; ".join(result["recovery_cv_check"].get("problems") or ["no reason given"]))
+    wanted = [str(line) for line in manifest.get("expect_log") or []]
+    if wanted:
+        # A flight can pass its judge without doing what the scenario is there to show (a height guard that never
+        # acted still passes its waypoints): the mission's own lines are part of the verdict.
+        try:
+            log = (run_dir / "launch.log").read_text(errors="replace")
+        except OSError:
+            log = ""
+        missing = [line for line in wanted if line not in log]
+        result["expect_log"] = {"wanted": wanted, "missing": missing}
+        if missing and result["status"] == "OK":
+            result.update(status="FAIL", reason="the mission's log has no line with: " + "; ".join(missing))
     return result
 
 
@@ -337,6 +370,27 @@ def _wind_rows(result: dict) -> list[str]:
     return rows
 
 
+def _loc_rows(result: dict) -> list[str]:
+    report = result.get("loc_check")
+    return [] if not report else [f"| Localisation pipeline | {'; '.join(loc_lines(report))} |"]
+
+
+def _recovery_cv_rows(result: dict) -> list[str]:
+    report = result.get("recovery_cv_check")
+    return [] if not report else [f"| Recovery detector | {'; '.join(recovery_cv_lines(report))} |"]
+
+
+def _expect_log_rows(result: dict) -> list[str]:
+    expected = result.get("expect_log")
+    if not expected:
+        return []
+    wanted, missing = expected["wanted"], expected["missing"]
+    text = f"{len(wanted) - len(missing)} of {len(wanted)} found"
+    if missing:
+        text += "; missing: " + "; ".join(missing)
+    return [f"| Lines expected in the mission's log | {text} |"]
+
+
 def _gps_rows(result: dict) -> list[str]:
     """Report row for a run with GPS events: what was injected and whether the raw fix showed it."""
     report = result.get("gps_events")
@@ -387,6 +441,9 @@ def render_report(result: dict) -> str:
         *_payload_rows(result),
         *_sensor_rows(result),
         *_gps_rows(result),
+        *_loc_rows(result),
+        *_recovery_cv_rows(result),
+        *_expect_log_rows(result),
         f"| Fence breaches (true position) | {len(result['fence_breaches'])} |",
         f"| Failsafes | {len(result['failsafes'])} |",
         f"| Human input during the flight | {len(result['human_inputs'])} |",

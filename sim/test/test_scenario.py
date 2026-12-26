@@ -588,7 +588,7 @@ def test_the_gated_drop_aims_the_carried_parcel_not_the_vehicle_at_the_target():
     """The sim hangs a carried payload 0.13 m to the left of the vehicle's centre. A drop that centres the vehicle
     leaves the package that far off (0.13 to 0.14 m in five flights); the airframe row sim_iris_parcel gives the
     missions the parcel's place, and the gated drop's scenario names it."""
-    from scenario import build
+    from scenario import build, load_scenario
 
     rows = yaml.safe_load((ROOT / "src" / "argus_camera" / "config" / "robot.yaml").read_text())["airframes"]
     parcel, plain = rows["sim_iris_parcel"], rows["sim_iris_downcam"]
@@ -597,3 +597,179 @@ def test_the_gated_drop_aims_the_carried_parcel_not_the_vehicle_at_the_target():
     gated = yaml.safe_load((SIM / "scenarios" / "drop" / "gated.yaml").read_text())
     assert gated["config"]["package_drop"] == {"fake_drop": False, "airframe": "sim_iris_parcel"}
     assert any(item.get("carried") is True for item in gated["objects"])
+
+
+def test_a_scenario_can_ask_for_the_large_frame_dds_profile_and_only_then_is_it_used(tmp_path):
+    """SIM-05's survey camera loses frames on Fast DDS's built-in transports. A scenario that carries large frames
+    asks for `dds_profile: large_frames`; every other scenario, the flags-off baseline and G0 among them, runs as before."""
+    from scenario import build, load_scenario
+    from scenario.spec import BuildError
+
+    survey = load_scenario(SIM / "scenarios" / "hover" / "survey_camera.yaml")
+    assert survey.dds_profile == "large_frames"
+    assert json.loads((build.build_run(survey.path, tmp_path / "survey") / "scenario.json").read_text())["dds_profile"] == "large_frames"
+    for name in ("delivery/baseline", "delivery/set_down", "drop/gated"):
+        plain = load_scenario(SIM / "scenarios" / f"{name}.yaml")
+        assert plain.dds_profile is None
+        assert json.loads((build.build_run(plain.path, tmp_path / name.replace("/", "-")) / "scenario.json").read_text())["dds_profile"] is None
+    assert (SIM / "config" / "fastdds_large_frames.xml").is_file()
+    ET.parse(SIM / "config" / "fastdds_large_frames.xml")  # well-formed
+    bad = tmp_path / "bad.yaml"
+    bad.write_text((SIM / "scenarios" / "hover" / "survey_camera.yaml").read_text().replace("dds_profile: large_frames", "dds_profile: huge"))
+    with pytest.raises(BuildError, match="dds_profile"):
+        load_scenario(bad)
+    # The container side: start.sh hands the profile to the camera bridge when the run asks for one.
+    start = (SIM / "container" / "start.sh").read_text()
+    env = (SIM / "container" / "env.sh").read_text()
+    # Only the camera bridge, which publishes the frames, is given the profile. Every process of the container on
+    # a 256 MB segment overran the container's 1 GB of shared memory as soon as a flight had more than three
+    # processes on ROS: the rest lost shared memory, and a flight with the localisation node never armed (LOC-5).
+    assert "dds_profile" in start and 'env "FASTRTPS_DEFAULT_PROFILES_FILE=$DDS_PROFILE_FILE" ros2 run ros_gz_bridge parameter_bridge' in start
+    assert "export FASTRTPS_DEFAULT_PROFILES_FILE" not in start and "FASTRTPS_DEFAULT_PROFILES_FILE" not in env
+
+
+def test_a_survey_scenario_gives_the_mission_its_area_and_the_judge_the_track_ends(tmp_path):
+    """LOC-3: the scenario says where the search area is in metres from the take-off point. The build turns that
+    into the mission's corners (latitude, longitude) and, when asked, hands it the site's flight boundary; the
+    track ends the scenario expects go to the judge only, since the mission plans its own tracks."""
+    from scenario.spec import BuildError
+
+    path = SIM / "scenarios" / "waypoint_navigation" / "survey.yaml"
+    scenario = load_scenario(path)
+    assert scenario.survey["mission"] == "search_pattern" and len(scenario.survey["area"]) == 4
+    assert scenario.flags["survey_search"] is True and scenario.dds_profile == "large_frames"
+    run = build_run(path, tmp_path / "run", variant="on")
+    sequence = yaml.safe_load((run / "sequence.yaml").read_text())["mission_sequence"]
+    config = next(entry for entry in sequence["missions"] if entry["name"] == "search_pattern")["config"]
+    truth = json.loads((run / "truth.json").read_text())
+    assert len(config["search_area"]) == 4 and len(config["flight_boundary"]) == 4
+    # The corners come back to the scenario's metres through the site's own origin.
+    site = site_file.load_site(SIM / "sites" / "apollo_xi.yaml")
+    for (latitude, longitude), corner in zip(config["search_area"], scenario.survey["area"]):
+        assert site.to_enu(latitude, longitude) == pytest.approx((corner["east_m"], corner["north_m"]), abs=0.05)
+    assert truth["survey_area"] == [[c["east_m"], c["north_m"]] for c in scenario.survey["area"]]  # the form the localisation judge reads
+    assert [w["name"] for w in truth["waypoints"]] == [p["name"] for p in scenario.waypoints["points"]] and not (run / "waypoints.yaml").exists()
+    assert sequence["features"]["survey_search"] is True
+    off = yaml.safe_load((build_run(path, tmp_path / "off", variant="off") / "sequence.yaml").read_text())["mission_sequence"]
+    assert off["features"]["survey_search"] is False
+    # An area outside the flight boundary, or for a mission that takes none, is refused.
+    text = path.read_text()
+    outside = tmp_path / "outside.yaml"
+    outside.write_text(text.replace("{east_m: 80.0, north_m: 50.0}", "{east_m: 800.0, north_m: 50.0}"))
+    with pytest.raises(BuildError, match="outside the flight boundary"):
+        build_run(outside, tmp_path / "x")
+    wrong = tmp_path / "wrong.yaml"
+    assert "survey:\n  mission: search_pattern\n" in text
+    wrong.write_text(text.replace("survey:\n  mission: search_pattern\n", "survey:\n  mission: takeoff\n"))
+    with pytest.raises(BuildError, match="search_area"):
+        build_run(wrong, tmp_path / "y")
+
+
+def test_the_two_dip_scenarios_are_the_survey_with_the_rangefinder_reading_low_for_a_while(tmp_path):
+    """LOC-1's two flights: the rangefinder reads 0.75 of the true range (8.0 m at the survey height: under 8.22 m)
+    and 0.68 of it (7.25 m: under 7.77 m), for eight seconds in the middle of the survey."""
+    survey = load_scenario(SIM / "scenarios" / "waypoint_navigation" / "survey.yaml")
+    for name, scale in (("survey_dip", 0.75), ("survey_abort", 0.68)):
+        path = SIM / "scenarios" / "waypoint_navigation" / f"{name}.yaml"
+        scenario = load_scenario(path)
+        assert scenario.gps_events == [{"at_s": 40.0, "kind": "rangefinder", "scale": scale, "for_s": 8.0}]
+        assert scenario.survey == survey.survey and scenario.flags == survey.flags and scenario.sequence == survey.sequence
+        manifest = json.loads((build_run(path, tmp_path / name, variant="on") / "scenario.json").read_text())
+        assert manifest["gps_events"] == scenario.gps_events and manifest["target"] is False
+    assert 0.75 * 10.668 < 8.22 and 0.75 * 10.668 > 7.77 and 0.68 * 10.668 < 7.77
+
+
+def test_the_survey_scenarios_expect_their_own_lines_in_the_log_with_the_flags_on_only(tmp_path):
+    from scenario.spec import BuildError
+
+    expected = {
+        "survey": ["survey finished: 3 of 3 tracks flown"],
+        "survey_dip": ["is under 8.22 m: climbing back", "back at the survey height", "survey finished: 3 of 3 tracks flown"],
+        "survey_abort": ["survey ended early:", "is under 7.77 m: the survey is over"],
+        "survey_budget": ["the time budget of 35 s ran out"],
+    }
+    for name, lines in expected.items():
+        path = SIM / "scenarios" / "waypoint_navigation" / f"{name}.yaml"
+        assert load_scenario(path).expect_log == lines
+        on = json.loads((build_run(path, tmp_path / f"{name}-on", variant="on") / "scenario.json").read_text())
+        off = json.loads((build_run(path, tmp_path / f"{name}-off", variant="off") / "scenario.json").read_text())
+        assert on["expect_log"] == lines and off["expect_log"] == []  # flags off, the mission is skipped and says none of it
+    budget = load_scenario(SIM / "scenarios" / "waypoint_navigation" / "survey_budget.yaml")
+    assert budget.config == {"search_pattern": {"time_budget_s": 35.0}}
+    text = (SIM / "scenarios" / "waypoint_navigation" / "survey.yaml").read_text()
+    for bad in ("expect_log: finished", "expect_log: [3]", "expect_log: ['']"):
+        broken = tmp_path / "broken.yaml"
+        broken.write_text(text.replace('expect_log:\n  - "survey finished: 3 of 3 tracks flown"', bad))
+        assert bad in broken.read_text()
+        with pytest.raises(BuildError, match="expect_log"):
+            build_run(broken, tmp_path / "broken")
+
+
+# --- the recovery vehicle and its check flight (REC-8) ---
+
+
+def test_the_hook_check_scenario_joins_the_bucket_to_the_hook_and_flies_the_check_beside_the_bridge(tmp_path):
+    import payload_bridge
+    from scenario.build import RECOVERY_PARM, read_parm
+    from scenario.spec import DRIVER_PORT
+
+    run = build_run(SCENARIOS / "recovery" / "hook_check.yaml", tmp_path / "run", variant="on")
+    manifest = json.loads((run / "scenario.json").read_text())
+    assert manifest["mission"] == "recovery" and manifest["vehicle"]["model"] == "iris_recovery" and manifest["vehicle"]["flow_camera"] is True
+    # The bucket's joint is to the hook, which swings; the world stands the recovery vehicle where the base world stands its own.
+    world = (run / "world.sdf").read_text()
+    assert "<uri>model://iris_recovery</uri>" in world and "<child_link>hook_link</child_link>" in world and world.count("DetachableJoint") == 1
+    # The bridge is told where the hook hangs; the envelope is the bridge's own.
+    bridge = manifest["payload_bridge"]
+    assert bridge == {"carried": None, "bucket": "bucket", "capture_half_width_m": 0.10, "hook_offset_m": [0.0, 0.0, -0.55]} and payload_bridge.wanted(manifest)
+    # The driver flies beside the bridge, on a MAVLink port of its own.
+    driver = manifest["driver"]
+    assert driver["tool"] == "recovery_check" and driver["port"] == DRIVER_PORT == 14554 and "udpin:127.0.0.1:14554" in driver["command"]
+    assert driver["command"][driver["command"].index("--run-dir") + 1] == str(run)
+    # The run's SITL parameters: the recovery file's, with the gripper as the bridge reads it.
+    recovery = read_parm(RECOVERY_PARM)
+    sitl = dict(line.split() for line in (run / "sitl.parm").read_text().splitlines())
+    assert all(float(sitl[name]) == value for name, value in recovery.items())
+    assert {name: recovery[name] for name in ("GRIP_ENABLE", "GRIP_TYPE", "GRIP_RELEASE", "GRIP_GRAB", "GRIP_NEUTRAL", "SERVO7_FUNCTION")} == {
+        name: float(value) for name, value in payload_bridge.SITL_PARAMS.items() if name.startswith(("GRIP", "SERVO7"))
+    }
+    assert int(recovery["FS_OPTIONS"]) & (1 << 5) == 0 and recovery["EK3_SRC_OPTIONS"] == 0 and recovery["EK3_SRC2_POSXY"] == 0 and recovery["GPS2_TYPE"] == 0
+    truth = json.loads((run / "truth.json").read_text())
+    assert truth["bucket"] == {"name": "bucket", "mass_kg": 1.0, "e": 12.0, "n": 8.0} and "takeoff" in truth["return_points"]
+
+
+def test_only_the_recovery_check_may_fly_beside_the_bridge_and_only_with_a_bucket_and_a_hook(tmp_path):
+    source = (SCENARIOS / "recovery" / "hook_check.yaml").read_text()
+    cases = {
+        "no_hook.yaml": (source.replace("sensor_profile: recovery\n", ""), "sensor_profile: recovery"),
+        "no_bucket.yaml": (source.replace("bucket: bucket\n", ""), "needs `bucket:`"),
+        "hover.yaml": (source.replace("tool: recovery_check\n  height_m: 5.0\n  lift_m: 3.0", "tool: hover\n  height_m: 5.0"), "no carried payload or bucket in a driver scenario"),
+        "refusals.yaml": (source.replace("bucket: bucket\n", "bucket: bucket\ngrab_refusals: -1\n"), "grab_refusals is a whole number"),
+    }
+    for name, (text, why) in cases.items():
+        broken = tmp_path / name
+        broken.write_text(text)
+        with pytest.raises(BuildError, match=why):
+            build_run(broken, tmp_path / name.split(".")[0], variant="on")
+    # A delivery on the delivery vehicle has no hook: its payload and its bucket stay joined to the camera link, as before.
+    release = build_run(SCENARIOS / "delivery" / "release.yaml", tmp_path / "release", variant="on")
+    assert "hook_link" not in (release / "world.sdf").read_text() and "hook_offset_m" not in json.loads((release / "scenario.json").read_text())["payload_bridge"]
+    assert "EK3_SRC2_POSXY" not in (release / "sitl.parm").read_text()
+
+
+def test_a_recovery_scenario_can_have_gps_faults_and_refused_grabs_for_the_runs_the_mission_will_fly(tmp_path):
+    """REC-8's runs R3 to R6 need the fault injector (SIM-04) and a latch that does not close, on the recovery vehicle.
+    The mission that flies them is REC-2's; what the sim gives them is built and checked here."""
+    source = (SCENARIOS / "recovery" / "hook_check.yaml").read_text()
+    faulty = tmp_path / "faulty.yaml"
+    faulty.write_text(source.replace("bucket: bucket\n", "bucket: bucket\ngrab_refusals: 2\ngps_events:\n  - {at_s: 25.0, kind: glitch, north_m: 10.0, for_s: 5.0}\n"))
+    run = build_run(faulty, tmp_path / "run", variant="on")
+    manifest = json.loads((run / "scenario.json").read_text())
+    assert manifest["payload_bridge"]["refuse_grabs"] == 2 and manifest["vehicle"]["model"] == "iris_recovery"
+    assert len(manifest["gps_events"]) == 1 and manifest["gps_events"][0]["kind"] == "glitch"
+    plain = json.loads((build_run(SCENARIOS / "recovery" / "hook_check.yaml", tmp_path / "plain", variant="on") / "scenario.json").read_text())
+    assert "refuse_grabs" not in plain["payload_bridge"] and not plain["gps_events"]
+    no_bucket = tmp_path / "no_bucket.yaml"
+    no_bucket.write_text((SCENARIOS / "hover" / "wind_5.yaml").read_text() + "grab_refusals: 1\n")
+    with pytest.raises(BuildError, match="grab_refusals needs a `bucket:`"):
+        build_run(no_bucket, tmp_path / "nb", variant="on")

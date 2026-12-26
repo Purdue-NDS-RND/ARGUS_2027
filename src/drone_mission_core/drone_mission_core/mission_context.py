@@ -37,6 +37,7 @@ from .target_access import (
 )
 
 ACTUATION_DELAY_NS = int(ACTUATION_DELAY_S * 1.0e9)
+ABORT_MODES_A_MISSION_MAY_NAME = ("LAND",)
 
 
 class MissionContext:
@@ -254,9 +255,21 @@ class MissionContext:
     def throttle(self):
         """The flight controller's newest throttle as (0 to 1, age in seconds), or None.
 
-        None with the delivery_soft_set_down flag off, or before any was heard.
+        None with the delivery_soft_set_down and package_recovery flags off, or before any was heard.
         """
         feed = getattr(self._node, "_throttle", None)
+        if feed is None:
+            return None
+        return feed.newest(self._now_ns())
+
+    def home_up_m(self):
+        """Home's height in MAVROS's local frame (the local height less the height above home), or None.
+
+        None with the package_recovery flag off, or when no height above home
+        was heard in the last 2 s. A global setpoint's height is above home:
+        this is what a mission takes off a local height to give it one.
+        """
+        feed = getattr(self._node, "_home_height", None)
         if feed is None:
             return None
         return feed.newest(self._now_ns())
@@ -326,6 +339,21 @@ class MissionContext:
             future.add_done_callback(done_callback)
         return future
 
+    def set_abort_mode(self, mode: Optional[str]) -> None:
+        """Name the mode the executor's abort asks for while this holds, in place of the `abort_rtl_mode` parameter.
+
+        Only "LAND" can be named (a mission with a load on its hook must not be flown home by an abort); None gives
+        the parameter back. Nothing is asked of the flight controller here: this only changes what a later failure
+        of the sequence would ask for.
+        """
+        if mode is not None and mode not in ABORT_MODES_A_MISSION_MAY_NAME:
+            raise ValueError(f"a mission may name {', '.join(ABORT_MODES_A_MISSION_MAY_NAME)} as the abort's mode, or None; got {mode!r}")
+        self._node._abort_mode_override = mode
+
+    def named_abort_mode(self) -> Optional[str]:
+        """The mode a mission has named for the abort, or None when the abort is the `abort_rtl_mode` parameter."""
+        return getattr(self._node, "_abort_mode_override", None)
+
     def request_mode_change(
         self,
         mode_name: str,
@@ -381,6 +409,45 @@ class MissionContext:
         request = SetBool.Request()
         request.data = bool(enabled)
         future = self._node._target_cv_control_client.call_async(request)
+        if done_callback is not None:
+            future.add_done_callback(done_callback)
+        return future
+
+    def command_change_speed(
+        self,
+        speed_mps: float,
+        done_callback: Callable[[Future[Any]], None] | None = None,
+    ) -> Future[Any]:
+        """Ask the flight controller for this ground speed on position setpoints (MAV_CMD_DO_CHANGE_SPEED)."""
+        request = CommandLong.Request()
+        request.broadcast = False
+        request.command = 178
+        request.confirmation = 0
+        request.param1 = 1.0  # ground speed
+        request.param2 = float(speed_mps)
+        request.param3 = -1.0  # throttle: no change
+        future = self._node._command_client.call_async(request)
+        if done_callback is not None:
+            future.add_done_callback(done_callback)
+        return future
+
+    def localisation_control_ready(self) -> bool:
+        """Whether the localisation pipeline's on/off service can be called. False with the survey_search flag off."""
+        client = getattr(self._node, "_localisation_control_client", None)
+        return client is not None and bool(client.service_is_ready())
+
+    def set_localisation_enabled(
+        self,
+        enabled: bool,
+        done_callback: Callable[[Future[Any]], None] | None = None,
+    ) -> Future[Any] | None:
+        """Start (true) or stop the localisation pipeline. None when there is no client (the flag is off)."""
+        client = getattr(self._node, "_localisation_control_client", None)
+        if client is None:
+            return None
+        request = SetBool.Request()
+        request.data = bool(enabled)
+        future = client.call_async(request)
         if done_callback is not None:
             future.add_done_callback(done_callback)
         return future

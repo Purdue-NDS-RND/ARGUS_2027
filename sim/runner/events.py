@@ -22,6 +22,29 @@ def from_mission_log(text: str) -> list[dict]:
     return []
 
 
+def from_bridge_log(lines, known_release_times=(), within_s: float = 3.0) -> list[tuple[float, dict]]:
+    """(sim time, event) for each time the payload bridge let a bucket go that no mission log line already told of.
+
+    The recovery judge holds a release to the rules' 1.83 m at a `release` event. A mission's log line makes one;
+    a flight with no mission (a scripted check), or a mission whose line is not one the runner knows, would
+    otherwise be scored with the ceiling never looked at. The bridge saw the release itself, with its sim time.
+    `lines` are payload_bridge.jsonl's.
+    """
+    import json
+
+    found = []
+    for line in lines:
+        try:
+            item = json.loads(line)
+            t = float(item["t"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        if item.get("event") != "bucket_released" or any(abs(t - known) <= within_s for known in known_release_times):
+            continue
+        found.append((t, {"event": "release", "fake": False, "what": f"payload bridge: {item.get('name', 'the bucket')} let go", "source": "payload_bridge"}))
+    return found
+
+
 def from_statustext(text: str) -> list[dict]:
     """Events in one STATUSTEXT from the autopilot."""
     lower = text.lower()
@@ -161,7 +184,7 @@ class LandingWatcher:
 
 
 def tools_needed(manifest: dict) -> set[str]:
-    """Which sim tools a scenario needs running beside the flight: "wind", "gps_events", "time_check", "rate_check", "projection_check", "estimator_check", "height_check", "record", "payload_bridge", "sensor_check", "truth_poses"."""
+    """Which sim tools a scenario needs running beside the flight: "wind", "gps_events", "time_check", "rate_check", "projection_check", "estimator_check", "height_check", "record", "payload_bridge", "sensor_check", "truth_poses", "loc_check"."""
     needed = set()
     wind = manifest.get("wind") or {}
     if wind.get("mean_mps") or wind.get("gust_mps") or wind.get("discrete_gust_mps"):
@@ -171,9 +194,9 @@ def tools_needed(manifest: dict) -> set[str]:
     if manifest.get("sim_time") is True:
         needed.add("time_check")  # a run on sim time is checked to really be on one clock
         needed.add("rate_check")  # and to have the message rates the stream keeper holds
-    if (manifest.get("flags") or {}).get("use_frame_time_pose") is True:
+    if (manifest.get("flags") or {}).get("use_frame_time_pose") is True and manifest.get("target", True) is not False:
         needed.add("projection_check")  # projection v2's ground point is compared with the truth
-    if (manifest.get("flags") or {}).get("use_target_estimator") is True:
+    if (manifest.get("flags") or {}).get("use_target_estimator") is True and manifest.get("target", True) is not False:
         needed.add("estimator_check")  # the estimator's bullseye track is compared with the truth
     if (manifest.get("flags") or {}).get("use_height_estimator") is True:
         needed.add("height_check")  # the height estimator's height and source are compared with the true height
@@ -186,6 +209,10 @@ def tools_needed(manifest: dict) -> set[str]:
         needed.add("sensor_check")  # the camera's rate and the rangefinder are checked against the truth
     if manifest.get("truth_poses") is True:
         needed.add("truth_poses")  # true poses go out on /sim/truth/poses
+    if ((manifest.get("node_flags") or {}).get("loc_node") or {}).get("loc_node") is True and manifest.get("mission") != "recovery":
+        needed.add("loc_check")  # the localisation pipeline's rate, its start and stop, and what it reports
+    if ((manifest.get("node_flags") or {}).get("recovery_cv") or {}).get("recovery_cv") is True:
+        needed.add("recovery_cv_check")  # the green X and bucket detector's pixels against the truth
     return needed
 
 
@@ -207,6 +234,8 @@ def unsupported(manifest: dict, tools_present) -> str:
         "payload_bridge": "it has a carried payload or a bucket to pick up, and the payload bridge (sim/payload_bridge.py) is missing",
         "sensor_check": "it asks for the sensor check, and the tool (sim/sensor_check.py) is missing",
         "truth_poses": "it asks for true poses on a topic, and the tool that publishes them (sim/truth_poses.py) is missing",
+        "loc_check": "it turns the localisation node on, and the check of its pipeline (sim/loc_check.py) is missing",
+        "recovery_cv_check": "it turns the recovery detector on, and the check of it against the truth (sim/recovery_cv_check.py) is missing",
     }
     missing = tools_needed(manifest) - set(tools_present)
     return "; ".join(reasons[name] for name in sorted(missing, reverse=True))

@@ -20,13 +20,22 @@ KEYS = {
     "description", "mission", "site", "seed", "timeout_s", "sequence", "params", "launch",
     "config", "targets", "payload", "bucket", "coordinate_error", "flags", "node_flags", "objects", "waypoints",
     "wind", "gps_events", "sun", "sensor_profile", "sitl_params", "judge", "list_file", "driver", "sim_time",
-    "sensor_check", "truth_poses",
+    "sensor_check", "truth_poses", "dds_profile", "survey", "expect_log", "grab_refusals",
 }  # fmt: skip
 REQUIRED = ("mission", "site")
+# Fast DDS profiles a scenario may ask for (`dds_profile`): sim/config/fastdds_<name>.xml. Asked for only by
+# scenarios that carry large camera frames; everything else runs on the built-in transports.
+DDS_PROFILES = ("large_frames",)
 
 # Tools that fly the vehicle themselves, in place of a mission launch, with
 # the settings each takes. fence_check: sim/fence_check.py.
-DRIVERS = {"fence_check": {"speed_mps", "height_m"}, "hover": {"height_m", "hold_s"}}
+DRIVERS = {
+    "fence_check": {"speed_mps", "height_m"},
+    "hover": {"height_m", "hold_s"},
+    # REC-8's check of the recovery sim itself: grab the bucket, lift it, bring it back.
+    "recovery_check": {"height_m", "lift_m", "carry_speed_mps", "shaped", "attach_check", "return_frame", "return_target", "set_down_rule"},  # REC-4: shaping, attach check. REC-7: the way back's frame, the set-down by rule
+}
+DRIVER_PORT = 14554  # a driver that flies beside the payload bridge has a MAVLink port of its own: the bridge has the tools port
 
 OBJECT_KINDS = {
     "bullseye": {"size_m", "rings"},
@@ -61,9 +70,21 @@ SENSOR_PROFILES = {
         "min_rate_hz": MIN_RATE_HZ.get(name),
         "flow_camera": profile["flow"],
         "headless_only": profile["headless_only"],
+        # The recovery vehicle's hook (REC-8): the link a bucket is joined to, and where its tip hangs under the body.
+        "hook": {"link": sensor_profiles.HOOK["link"], "offset_m": list(sensor_profiles.hook_offset_m(name))} if profile["hook"] else None,
     }
     for name, profile in sensor_profiles.PROFILES.items()
 }
+
+def _grab_refusals(data: dict, where) -> int:
+    """`grab_refusals`: a whole number of grabs for the payload bridge to refuse; only a scenario with a bucket has grabs."""
+    count = data.get("grab_refusals", 0)
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        raise BuildError(f"{where}: grab_refusals is a whole number of grabs to refuse, 0 or more, got {count!r}")
+    if count and data.get("bucket") is None:
+        raise BuildError(f"{where}: grab_refusals needs a `bucket:` for the grabs to be of")
+    return count
+
 
 COORDINATE_ERROR_FORMS = ({"east_m", "north_m"}, {"radius_m"}, {"max_radius_m"})
 
@@ -92,6 +113,8 @@ class Scenario:
     node_flags: dict
     objects: list
     waypoints: dict | None
+    survey: dict | None  # a survey mission's search area, in metres from the take-off point (LOC-3)
+    expect_log: list  # text the mission's log must contain when the flight is flown with the scenario's flags on
     wind: dict
     gps_events: list
     sun: dict | None  # None: the base world's light, as in the 2026 sim
@@ -100,9 +123,11 @@ class Scenario:
     judge: dict
     list_file: str | None = None  # where the mission writes its judges' list (localisation)
     driver: dict | None = None  # {"tool": ..., settings}: flies the vehicle in place of a mission launch
+    grab_refusals: int = 0  # the payload bridge attaches nothing on the first this-many grabs inside its envelope (REC-8, run R6)
     sim_time: bool = False  # variant on runs the whole sim on Gazebo's clock (FND-03); off is wall time, as in 2026
     sensor_check: bool = False  # the flight is run beside sim/sensor_check.py and must pass it (SIM-05)
     truth_poses: bool = False  # true poses go out on /sim/truth/poses during the flight (sim/truth_poses.py)
+    dds_profile: Optional[str] = None  # a Fast DDS profile for the run's container (sim/config/fastdds_<name>.xml), or None: the built-in transports
     description: str = ""
     extra: dict = field(default_factory=dict)
 
@@ -185,7 +210,7 @@ def parse_scenario(data, path: Path) -> Scenario:
             raise BuildError(f"{where}: missing '{key}'")
 
     driver = data.get("driver")
-    mission_keys = ("sequence", "params", "launch", "config", "targets", "flags", "node_flags", "waypoints")
+    mission_keys = ("sequence", "params", "launch", "config", "targets", "flags", "node_flags", "waypoints", "survey")
     if driver is None:
         for key in ("sequence", "params"):
             if not data.get(key):
@@ -233,6 +258,16 @@ def parse_scenario(data, path: Path) -> Scenario:
             if not isinstance(point, dict) or not {"east_m", "north_m", "height_m"} <= set(point):
                 raise BuildError(f"{where}: waypoints.points[{index}] needs east_m, north_m and height_m")
 
+    survey = data.get("survey")
+    if survey is not None:
+        if not isinstance(survey, dict) or not {"mission", "area"} <= set(survey) or set(survey) - {"mission", "area", "boundary"}:
+            raise BuildError(f"{where}: survey is {{mission: <name in the sequence>, area: [corners], boundary: true or false}}")
+        area = survey["area"]
+        if not isinstance(area, list) or len(area) < 3 or not all(isinstance(c, dict) and {"east_m", "north_m"} <= set(c) for c in area):
+            raise BuildError(f"{where}: survey.area needs at least three corners, each with east_m and north_m")
+        if not isinstance(survey.get("boundary", False), bool):
+            raise BuildError(f"{where}: survey.boundary must be true or false")
+
     sim_time = data.get("sim_time", False)
     if not isinstance(sim_time, bool):
         raise BuildError(f"{where}: sim_time must be true or false, got {sim_time!r}")
@@ -243,6 +278,13 @@ def parse_scenario(data, path: Path) -> Scenario:
     for key in ("sensor_check", "truth_poses"):
         if not isinstance(data.get(key, False), bool):
             raise BuildError(f"{where}: {key} must be true or false, got {data[key]!r}")
+    expect_log = data.get("expect_log") or []
+    if not isinstance(expect_log, list) or not all(isinstance(line, str) and line.strip() for line in expect_log):
+        raise BuildError(f"{where}: expect_log is a list of pieces of text the mission's log must contain")
+
+    dds_profile = data.get("dds_profile")
+    if dds_profile is not None and dds_profile not in DDS_PROFILES:
+        raise BuildError(f"{where}: dds_profile '{dds_profile}' does not exist (profiles: {', '.join(DDS_PROFILES)})")
 
     return Scenario(
         path=path,
@@ -258,11 +300,14 @@ def parse_scenario(data, path: Path) -> Scenario:
         targets=_mapping(data, "targets", where),
         payload=_role(data, "payload", objects, where),
         bucket=_role(data, "bucket", objects, where),
+        grab_refusals=_grab_refusals(data, where),
         coordinate_error=coordinate_error,
         flags=_mapping(data, "flags", where),
         node_flags=_mapping(data, "node_flags", where),
         objects=objects,
         waypoints=waypoints,
+        survey=survey,
+        expect_log=list(expect_log),
         wind=_check_wind(_mapping(data, "wind", where), where),
         gps_events=gps_events,
         sun={"elevation_deg": float(sun.get("elevation_deg", 60.0)), "azimuth_deg": float(sun.get("azimuth_deg", 180.0))} if sun else None,
@@ -274,6 +319,7 @@ def parse_scenario(data, path: Path) -> Scenario:
         sim_time=sim_time,
         sensor_check=data.get("sensor_check", False),
         truth_poses=data.get("truth_poses", False),
+        dds_profile=dds_profile,
         description=str(data.get("description", "")),
     )
 

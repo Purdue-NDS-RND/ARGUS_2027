@@ -49,9 +49,9 @@ from judge.geometry import point_in_polygon  # noqa: E402
 from target_placement import latlon_for  # noqa: E402
 
 if __package__ in (None, ""):
-    from scenario.spec import MIN_REAL_TIME_FACTOR, SENSOR_PROFILES, BuildError, Scenario, load_scenario  # noqa: E402
+    from scenario.spec import DRIVER_PORT, MIN_REAL_TIME_FACTOR, SENSOR_PROFILES, BuildError, Scenario, load_scenario  # noqa: E402
 else:
-    from .spec import MIN_REAL_TIME_FACTOR, SENSOR_PROFILES, BuildError, Scenario, load_scenario  # noqa: E402
+    from .spec import DRIVER_PORT, MIN_REAL_TIME_FACTOR, SENSOR_PROFILES, BuildError, Scenario, load_scenario  # noqa: E402
 
 CONFIG_DIR = REPO / "src" / "drone_mission_demo" / "config"
 LAUNCH_DIR = REPO / "src" / "drone_mission_demo" / "launch"
@@ -61,7 +61,29 @@ RUNS_DIR = SIM_DIR / ".state" / "runs"
 FALLBACK_LAUNCH = "multi_mission_demo.launch.py"
 # Nodes the demo launches start only on a launch argument of their own name, which a scenario gives by turning
 # the node's flag of the same name on: `node_flags: {ring_fit: {ring_fit: true}}`.
-FLAG_STARTED_NODES = ("ring_fit",)
+FLAG_STARTED_NODES = ("ring_fit", "loc_node", "recovery_cv")
+
+# What the sim's oracle detector (LOC-5) reports each kind of object as, on the detection contract. A marker with
+# no digit is one of the four larger boundary markers. A payload is not an object of the contract.
+ORACLE_CLASSES = {"bullseye": "bullseye", "x_mat": "green_x", "bucket": "bucket"}
+ORACLE_SIZE_M = {"bullseye": 5.0, "x_mat": 5.0, "bucket": 0.19}
+ORACLE_TOP_M = {"bucket": 0.20}
+
+
+def oracle_objects(objects: list[dict], vehicle_model: str) -> dict:
+    """The true objects as the oracle detector takes them: the run's oracle_objects.json."""
+    listed = []
+    for item in objects:
+        kind = item["kind"]
+        if kind == "marker":
+            class_id = "marker" if item.get("digit") is not None else "boundary_marker"
+        elif kind in ORACLE_CLASSES:
+            class_id = ORACLE_CLASSES[kind]
+        else:
+            continue
+        size = float(item.get("size_m" if kind != "bucket" else "diameter_m", ORACLE_SIZE_M.get(kind, 0.6)))
+        listed.append({"name": item["name"], "class_id": class_id, "size_m": size, "top_m": ORACLE_TOP_M.get(kind, SURFACE_HEIGHT_M.get(kind, 0.0))})
+    return {"vehicle": vehicle_model, "objects": listed}
 
 # Height of the surface an object stands on when it is placed on top of another.
 SURFACE_HEIGHT_M = {"x_mat": 0.03, "bullseye": 0.04, "marker": 0.02}
@@ -219,13 +241,15 @@ def carry(item: dict, vehicle: tuple[float, float, float, float]) -> dict:
     return placed
 
 
-def _joint_to_vehicle(name: str, vehicle_model: str) -> ET.Element:
-    """The detachable joint from a body to the vehicle, made and unmade on the body's own topics (sim/payload_bridge.py)."""
+def _joint_to_vehicle(name: str, vehicle_model: str, link: str = CARRY_LINK) -> ET.Element:
+    """The detachable joint from a body to the vehicle, made and unmade on the body's own topics (sim/payload_bridge.py).
+
+    `link` is the vehicle's link the body is joined to: the camera link, or the recovery vehicle's hook for a bucket."""
     plugin = ET.Element("plugin", {"filename": "gz-sim-detachable-joint-system", "name": "gz::sim::systems::DetachableJoint"})
     for tag, text in (
         ("parent_link", "link"),
         ("child_model", vehicle_model),
-        ("child_link", CARRY_LINK),
+        ("child_link", link),
         ("detach_topic", payload_bridge.joint_topic(name, "detach")),
         ("attach_topic", payload_bridge.joint_topic(name, "attach")),
     ):
@@ -233,11 +257,12 @@ def _joint_to_vehicle(name: str, vehicle_model: str) -> ET.Element:
     return plugin
 
 
-def _embedded_model(item: dict, vehicle_model: str | None = None) -> str:
+def _embedded_model(item: dict, vehicle_model: str | None = None, link: str = CARRY_LINK) -> str:
     """The object's model as a child of <world>, with its pose. Heading is a compass heading.
 
     `vehicle_model` is given for a body that can hang from the vehicle (a
-    carried payload, the mission's bucket): its model then has the joint.
+    carried payload, the mission's bucket): its model then has the joint,
+    to the vehicle's `link`.
     """
     model = ET.fromstring(_object_sdf(item)).find("model")
     pose = ET.Element("pose")
@@ -245,7 +270,7 @@ def _embedded_model(item: dict, vehicle_model: str | None = None) -> str:
     pose.text = f"{item['e']:.4f} {item['n']:.4f} {item['up']:.4f} 0 0 {yaw:.6f}"
     model.insert(0, pose)
     if vehicle_model is not None:
-        model.append(_joint_to_vehicle(item["name"], vehicle_model))
+        model.append(_joint_to_vehicle(item["name"], vehicle_model, link))
     return "    " + ET.tostring(model, encoding="unicode") + "\n"
 
 
@@ -254,6 +279,22 @@ _SUN_DIRECTION = re.compile(r'(<light type="directional" name="sun">.*?<directio
 # which reads the height above that flat ground. SITL's own type 100, which FEATURES.md names, has no data with
 # the Gazebo backend (it takes ranges Gazebo would have to send) and fails the pre-arm check: tried under SIM-05.
 SITL_BASE_PARAMS = {"SIM_TERRAIN": 0}
+RECOVERY_PARM = SIM_DIR / "params" / "recovery.parm"
+
+
+def read_parm(path: Path) -> dict:
+    """A parameter file's `NAME value` lines as {name: number}. Comments and blank lines are skipped."""
+    params = {}
+    for number, line in enumerate(Path(path).read_text().splitlines(), start=1):
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.replace(",", " ").split()
+        try:
+            params[parts[0]] = float(parts[1])
+        except (IndexError, ValueError) as error:
+            raise BuildError(f"{path}, line {number}: expected NAME value, got {line!r}") from error
+    return params
 BASE_VEHICLE_MODEL = "iris_downcam"  # the vehicle the base world includes: the delivery profile's
 _VEHICLE_POSE = re.compile(r'<uri>model://iris_downcam</uri>\s*<pose degrees="true">\s*\S+\s+\S+\s+(\S+)')
 
@@ -263,9 +304,11 @@ WRENCH_SYSTEM = '    <plugin filename="gz-sim-apply-link-wrench-system" name="gz
 
 
 def build_world(
-    base_sdf: str, site: site_file.Site, objects: list[dict], sun: dict | None, windy: bool = False, vehicle_model: str | None = None, hung: tuple = ()
+    base_sdf: str, site: site_file.Site, objects: list[dict], sun: dict | None, windy: bool = False, vehicle_model: str | None = None, hung: tuple = (), hook_link: str | None = None
 ) -> str:
-    """The run's world. `hung` names the objects that can hang from the vehicle: their models get the joint to `vehicle_model`."""
+    """The run's world. `hung` names the objects that can hang from the vehicle: their models get the joint to `vehicle_model`.
+
+    A bucket's joint is to `hook_link` when the vehicle has a hook (the recovery vehicle), so that it swings with it."""
     text = site_file.site_world(base_sdf, site)
     if sun is not None:  # otherwise the base world's light, as in the 2026 sim
         elevation, azimuth = math.radians(sun["elevation_deg"]), math.radians(sun["azimuth_deg"])
@@ -278,7 +321,9 @@ def build_world(
         if text.count(f"<uri>model://{BASE_VEHICLE_MODEL}</uri>") != 1:
             raise BuildError(f"the base world does not include model://{BASE_VEHICLE_MODEL} exactly once")
         text = text.replace(f"<uri>model://{BASE_VEHICLE_MODEL}</uri>", f"<uri>model://{vehicle_model}</uri>")
-    models = "".join(_embedded_model(item, vehicle_model if item["name"] in hung else None) for item in objects)
+    models = "".join(
+        _embedded_model(item, vehicle_model if item["name"] in hung else None, hook_link if hook_link and item["kind"] == "bucket" else CARRY_LINK) for item in objects
+    )
     head, closing, tail = text.rpartition("</world>")
     if not closing:
         raise BuildError("the base world has no </world>")
@@ -324,18 +369,28 @@ def build_sequence(scenario: Scenario, shipped: dict, objects: list[dict], site:
     lat0, lon0 = site.origin.latitude_deg, site.origin.longitude_deg
     for mission_name, object_name in scenario.targets.items():
         config = entry_for(mission_name, "targets").get("config") or {}
-        if "target_latitude" not in config or "target_longitude" not in config:
-            raise BuildError(f"targets: mission '{mission_name}' takes no target_latitude and target_longitude")
+        takes_pickup = "pickup" in config  # the recovery mission's target is its pickup's coordinates (REC-2)
+        if not takes_pickup and ("target_latitude" not in config or "target_longitude" not in config):
+            raise BuildError(f"targets: mission '{mission_name}' takes no target_latitude and target_longitude, and no pickup")
         if object_name not in by_name:
             raise BuildError(f"targets: there is no object named '{object_name}'")
         target = by_name[object_name]
+        if takes_pickup:
+            # (No truth "target" for it: that is the bullseye the projection and estimator checks compare with. The
+            # recovery's own truth is the scenario's bucket, which the recovery judge reads.)
+            config["pickup"] = {"latlon": list(latlon_for(lat0, lon0, target["n"] + error_north, target["e"] + error_east))}
+            continue
         config["target_latitude"], config["target_longitude"] = latlon_for(lat0, lon0, target["n"] + error_north, target["e"] + error_east)
         truth.setdefault("target", {"name": object_name, "e": target["e"], "n": target["n"]})
 
     route = None
     if scenario.waypoints is not None:
-        config = entry_for(scenario.waypoints["mission"], "waypoints").get("config") or {}
-        if "waypoint_file" not in config:
+        waypoint_entry = entry_for(scenario.waypoints["mission"], "waypoints")
+        config = waypoint_entry.get("config") or {}
+        # A survey mission plans its own tracks: the scenario's points are what the judge expects it to pass,
+        # and no route is written for it. Every other mission is given the points as its waypoint file.
+        plans_its_own = waypoint_entry.get("type") == "search_pattern"
+        if "waypoint_file" not in config and not plans_its_own:
             raise BuildError(f"waypoints: mission '{scenario.waypoints['mission']}' takes no waypoint_file")
         route, truth["waypoints"] = [], []
         for index, point in enumerate(scenario.waypoints["points"]):
@@ -346,7 +401,25 @@ def build_sequence(scenario: Scenario, shipped: dict, objects: list[dict], site:
             lat, lon = latlon_for(lat0, lon0, north, east)
             route.append({"name": name, "latitude": lat, "longitude": lon, "altitude_m": height})
             truth["waypoints"].append({"name": name, "e": east, "n": north, "u": height})
-        config["waypoint_file"] = str(run_dir / "waypoints.yaml")
+        if plans_its_own:
+            route = None
+        else:
+            config["waypoint_file"] = str(run_dir / "waypoints.yaml")
+
+    if scenario.survey is not None:
+        config = entry_for(scenario.survey["mission"], "survey").setdefault("config", {})
+        if "search_area" not in config:
+            raise BuildError(f"survey: mission '{scenario.survey['mission']}' takes no search_area")
+        corners, truth["survey_area"] = [], []
+        for index, corner in enumerate(scenario.survey["area"]):
+            east, north = float(corner["east_m"]), float(corner["north_m"])
+            if not point_in_polygon(east, north, site.boundary):
+                raise BuildError(f"survey: corner {index + 1} of the area is outside the flight boundary")
+            corners.append(list(latlon_for(lat0, lon0, north, east)))
+            truth["survey_area"].append([east, north])  # as the site's own survey area is written: the judge reads either
+        config["search_area"] = corners
+        if scenario.survey.get("boundary", False):
+            config["flight_boundary"] = [[latitude, longitude] for latitude, longitude in site.boundary_geo]
 
     features = root.get("features") or {}
     for flag, value in scenario.flags.items():
@@ -384,6 +457,27 @@ def _driver(scenario: Scenario, site_path: Path, run_dir: Path) -> dict | None:
     command = ["env", "-u", "PYTHONNOUSERSITE", "python3", str(SIM_DIR / f"{tool}.py"), "--site", str(site_path)]
     if tool == "hover":
         command += ["--height", str(float(settings.get("height_m", 10.0))), "--hold", str(float(settings.get("hold_s", 40.0)))]
+    elif tool == "recovery_check":
+        # It flies beside the payload bridge, which has the tools port: sim/container/start.sh gives it this one.
+        command += ["--run-dir", str(run_dir), "--height", str(float(settings.get("height_m", 5.0))), "--lift", str(float(settings.get("lift_m", 3.0)))]
+        command += ["--return-point", str({**default_settings(scenario.mission), **(scenario.judge or {})}.get("return_point", "takeoff"))]  # the judge's
+        if "carry_speed_mps" in settings:
+            command += ["--carry-speed", str(float(settings["carry_speed_mps"]))]
+        if settings.get("shaped") is True:
+            command += ["--shaped"]
+        if settings.get("attach_check") is True:
+            command += ["--attach-check"]
+        if settings.get("return_frame") is not None:
+            if settings["return_frame"] not in ("global", "local"):
+                raise BuildError(f"driver.return_frame is 'global' or 'local', got {settings['return_frame']!r}")
+            command += ["--return-frame", str(settings["return_frame"])]
+            if settings.get("return_target", "takeoff") not in ("takeoff", "latlon"):
+                raise BuildError(f"driver.return_target is 'takeoff' or 'latlon', got {settings['return_target']!r}")
+            command += ["--return-target", str(settings.get("return_target", "takeoff"))]
+        if settings.get("set_down_rule") is True:
+            command += ["--set-down-rule"]
+        command += ["--url", f"udpin:127.0.0.1:{DRIVER_PORT}", "--out", str(run_dir / f"{tool}.json")]
+        return {"tool": tool, "command": command, "port": DRIVER_PORT}
     else:
         command += ["--speed", str(float(settings.get("speed_mps", 5.0))), "--height", str(float(settings.get("height_m", 15.0)))]
     command += ["--out", str(run_dir / f"{tool}.json")]
@@ -443,12 +537,35 @@ def build_run(scenario_path, out_dir=None, seed: int | None = None, variant: str
         stood = vehicle_pose(base_world, BASE_VEHICLE_MODEL)
         objects = [carry(item, stood) if item["name"] == carried[0] else item for item in objects]
     hung = tuple(name for name in (carried[0] if carried else None, scenario.bucket) if name)
-    world = build_world(base_world, site, objects, scenario.sun, windy, profile["model"], hung)
+    hook = profile.get("hook")
+    world = build_world(base_world, site, objects, scenario.sun, windy, profile["model"], hung, hook["link"] if hook else None)
+
+    # The localisation node's oracle detector reports the run's true objects: it is told which and how large.
+    oracle = None
+    if flags_on and params is not None and (scenario.node_flags.get("loc_node") or {}).get("sim_oracle_detector") is True:
+        if not scenario.truth_poses:
+            raise BuildError(f"{scenario.path}: the oracle detector reports the true poses on a topic: the scenario needs truth_poses: true")
+        oracle = oracle_objects(objects, profile["model"])
+        params["loc_node"]["ros__parameters"]["oracle_objects_file"] = str(run_dir / "oracle_objects.json")
+        params["loc_node"]["ros__parameters"]["oracle_seed"] = int(seed)
+    # The localisation node's judges' list is written in the run folder, where the runner watches for it.
+    list_file = scenario.list_file
+    if flags_on and params is not None and (scenario.node_flags.get("loc_node") or {}).get("judges_list") is True:
+        params["loc_node"]["ros__parameters"]["judges_list_dir"] = str(run_dir / "list")
+        if list_file is None:
+            list_file = str(run_dir / "list" / "judges_list.csv")
     bridge = None
+    driver_tool = None if scenario.driver is None else scenario.driver["tool"]
+    if driver_tool == "recovery_check" and not (scenario.bucket and hook):
+        raise BuildError(f"{scenario.path}: the recovery check grabs the scenario's bucket with the recovery vehicle's hook: it needs `bucket:` and sensor_profile: recovery")
     if hung:
-        if scenario.driver is not None:
+        if scenario.driver is not None and driver_tool != "recovery_check":
             raise BuildError(f"{scenario.path}: a driver flies over the sim's tools port, which the payload bridge needs: no carried payload or bucket in a driver scenario")
         bridge = {"carried": carried[0] if carried else None, "bucket": scenario.bucket, "capture_half_width_m": payload_bridge.CAPTURE_HALF_WIDTH_M}
+        if hook:
+            bridge["hook_offset_m"] = list(hook["offset_m"])  # the hook's tip under the vehicle, in place of the bridge's default
+        if scenario.grab_refusals:
+            bridge["refuse_grabs"] = int(scenario.grab_refusals)  # a latch that does not close, for the mission's attach check to find
 
     truth = {**site_file.truth_block(site), **mission_truth, "scenario": scenario.name}
     truth["objects"] = [{key: value for key, value in item.items() if key not in ("up", "yaw_rad")} for item in objects]
@@ -509,12 +626,16 @@ def build_run(scenario_path, out_dir=None, seed: int | None = None, variant: str
         },
         "sensor_check": scenario.sensor_check,  # true: sim/sensor_check.py runs beside the flight, which must pass it
         "truth_poses": scenario.truth_poses,  # true: sim/truth_poses.py publishes true poses during the flight
+        "dds_profile": scenario.dds_profile,  # a Fast DDS profile for the container (sim/container/start.sh), or None
+        # Text the flight's launch.log must contain (sim/runner/result.py). The lines are the flags-on mission's.
+        "expect_log": list(scenario.expect_log) if flags_on else [],
+        "target": "target" in truth,  # false: nothing for the projection check to compare with (sim/projection_check.py)
         "expected_missions": [str(entry.get("name")) for entry in root.get("missions", [])],
         "wind": scenario.wind,
         "gps_events": scenario.gps_events,
         "coordinate_error": error,
         "sun": scenario.sun,
-        "list_file": scenario.list_file,
+        "list_file": list_file,
     }
     if dry_run:
         return run_dir
@@ -524,11 +645,15 @@ def build_run(scenario_path, out_dir=None, seed: int | None = None, variant: str
     (run_dir / "world.sdf").write_text(world)
     (run_dir / "bridge.yaml").write_text((SIM_DIR / profile["bridge"]).read_text())
     # With something to let go or take hold of, the flight controller gets the sim's gripper and sprayer outputs.
-    sitl = {**SITL_BASE_PARAMS, **(payload_bridge.SITL_PARAMS if bridge else {}), **scenario.sitl_params}
+    # A flight of the recovery vehicle gets the recovery parameters (sim/params/recovery.parm); the scenario's own come last.
+    recovery = read_parm(RECOVERY_PARM) if scenario.sensor_profile == "recovery" else {}
+    sitl = {**SITL_BASE_PARAMS, **(payload_bridge.SITL_PARAMS if bridge else {}), **recovery, **scenario.sitl_params}
     (run_dir / "sitl.parm").write_text("".join(f"{name} {value:g}\n" for name, value in sitl.items()))
     if sequence is not None:
         (run_dir / "sequence.yaml").write_text(header + yaml.safe_dump(sequence, sort_keys=False))
         (run_dir / "params.yaml").write_text(header + yaml.safe_dump(params, sort_keys=False))
+    if oracle is not None:
+        (run_dir / "oracle_objects.json").write_text(json.dumps(oracle, indent=2) + "\n")
     if route is not None:
         (run_dir / "waypoints.yaml").write_text(header + yaml.safe_dump({"waypoints": route}, sort_keys=False))
     (run_dir / "truth.json").write_text(json.dumps(truth, indent=2) + "\n")

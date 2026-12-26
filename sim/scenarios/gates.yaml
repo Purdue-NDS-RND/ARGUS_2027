@@ -52,7 +52,10 @@ G1:
 G2:
   proves: Drop
   pass: Median ≤ 0.15 m calm and ≤ 0.30 m strong, max ≤ 1.0 m; no release or descent below 1.83 m
-  needs: drop scenarios in calm and strong wind with a real payload (CEN-04, CEN-10, CEN-12; SIM-03, SIM-06)
+  # The gated drop of a real 0.5 kg package (CEN-04), in calm air and in the strong wind, three seeds each
+  # for the medians.
+  scenarios: [drop/gated, drop/gated_wind]
+  seeds: [1, 2, 3]
   variants: ["on"]
   rules:
     - name: median drop distance within 0.15 m in calm
@@ -108,7 +111,11 @@ G3:
 G4:
   proves: Localisation
   pass: ≥ 95% listed and IDs correct; error median ≤ 1.0 m, p95 ≤ 2.0 m; never below 7.62 m; CSV before landing
-  needs: survey scenarios and the localisation pipeline on the oracle detector (LOC-3, LOC-10, LOC-11)
+  # The survey over ten markers, digits 0 to 9, placed by the seed (localisation/gate_field), with the whole
+  # localisation chain on. The detector is the sim's oracle (no trained detector while training data is on hold)
+  # and the digit classifier the template stand-in: the result file says so. Three seeds: thirty markers.
+  scenarios: [localisation/gate_field]
+  seeds: [1, 2, 3]
   variants: ["on"]
   rules:
     - name: at least 95% of the markers listed with the right ID
@@ -134,7 +141,13 @@ G4:
 G5:
   proves: Recovery
   pass: ≥ 8/10 with up to 8 m coordinate error and a 5 m glitch mid-descent; no release above 1.83 m; every failure ends in a climb and RTL
-  needs: recovery scenarios with coordinate error and a GPS glitch, and a judge that reports details.ended_safely (REC-2, REC-8; SIM-04, SIM-06)
+  # The recovery mission on the sim's oracle detector (recovery/gate_pickup): the green X detector as built sees
+  # nothing below about 3 m, so no flight on it can bring a bucket back, and the result file says the gate was
+  # flown on the stand-in. Ten seeds: ten coordinate errors of up to 8 m, each with a 5 m GPS glitch 41 s after
+  # arming, in the descent onto the handle. "Ends safely" is the judge's: down and disarmed, at no more than a landing's speed. A failed recovery
+  # comes home by RTL while its gripper has never closed, and lands where it is once it has or when it has no position (REC-7's abort, by the lead's rule of 23 November 2026; the ten flights of 22 November were flown when every abort was a landing, and none failed).
+  scenarios: [recovery/gate_pickup]
+  seeds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
   variants: ["on"]
   rules:
     - name: at least ten flights

@@ -29,6 +29,8 @@ from .mission_context import MissionContext
 from .registry import create_mission, import_mission_modules, load_sequence_file
 from .safety_limits import enforced_violations
 from .set_down import attach_throttle
+from .recovery_flight import attach_home_height
+from .survey_search import attach_localisation_control
 from .time_guard import attach_time_health
 
 
@@ -137,6 +139,16 @@ class MissionExecutorNode(Node):
         self._throttle = attach_throttle(
             self, [mission.spec for mission in self._sequence]
         )
+        # None unless a mission has the package_recovery flag on: then home's
+        # height in the local frame, for the height of its global setpoints (REC-2).
+        self._home_height = attach_home_height(
+            self, [mission.spec for mission in self._sequence]
+        )
+        # None unless a mission has the survey_search flag on: then the client
+        # that starts and stops the localisation pipeline (LOC-3).
+        self._localisation_control_client = attach_localisation_control(
+            self, [mission.spec for mission in self._sequence]
+        )
         # None unless a mission has the use_target_estimator flag on: then the
         # target estimator (FND-06), fed by its own subscriptions and timer.
         self._target_estimator = attach_target_estimator(
@@ -155,6 +167,9 @@ class MissionExecutorNode(Node):
         self._abort_requested = False
         self._abort_mode_future = None
         self._abort_mode_requested = False
+        # None, as in 2026: the abort asks for the abort_rtl_mode parameter. A mission may name another mode
+        # for as long as it holds (MissionContext.set_abort_mode; the recovery mission, with the bucket on its hook).
+        self._abort_mode_override = None
         self._done_logged = False
 
         rate = self.get_parameter("loop_rate_hz").get_parameter_value().double_value
@@ -291,6 +306,8 @@ class MissionExecutorNode(Node):
             .get_parameter_value()
             .string_value
         )
+        if self._abort_mode_override is not None:
+            rtl_mode = self._abort_mode_override
 
         if self._mavros_state is not None and self._mavros_state.mode == rtl_mode:
             if not self._done_logged:
