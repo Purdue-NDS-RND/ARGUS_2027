@@ -237,25 +237,55 @@ class MatchesSdfTest(unittest.TestCase):
                 self.assertEqual(sorted(boxes), sorted(ours))
 
     def test_the_2027_marker_matches_build_marker_sdf(self) -> None:
+        """The rules' marker (the digit in the right-hand white triangle, underlined) and the one with its digit
+        centred, kept by name: each is the boxes of the sim's model."""
         from drone_utils.sdf_objects import build_marker_sdf
 
-        for digit in list(range(10)) + [None]:
-            size = 1.2 if digit is None else 0.6
-            links = sdf_links(build_marker_sdf("t", size=size, digit=digit))
-            boxes = [
-                (round(l["x"], 4), round(l["y"], 4), round(l["size"][0], 4), round(l["size"][1], 4), l["rgb"])
-                for name, l in links.items()
-                if name != "base"
-            ]
-            ours = [(round(r.cx, 4), round(r.cy, 4), round(r.w, 4), round(r.h, 4), r.rgb) for r in st.SurveyMarker(size_m=size, digit=digit).rects()]
-            with self.subTest(digit=digit):
-                self.assertEqual(links["base"]["size"][:2], [size, size])
-                self.assertEqual(sorted(boxes), sorted(ours))
-        image, truth = st.render(st.SurveyMarker(digit=8), st.RenderOptions(width=200, height=200, mpp=0.005, background="noise"))
-        self.assertEqual((truth["target"], truth["digit"]), ("marker27", 8))
-        self.assertLess(int(image[100, 100].max()), 40)  # the middle bar of the 8, on the crossing
+        for centred in (False, True):
+            for digit in list(range(10)) + [None]:
+                size = 1.2 if digit is None else 0.6
+                links = sdf_links(build_marker_sdf("t", size=size, digit=digit, centred=centred))
+                boxes = [
+                    (round(l["x"], 4), round(l["y"], 4), round(l["size"][0], 4), round(l["size"][1], 4), l["rgb"])
+                    for name, l in links.items()
+                    if name != "base"
+                ]
+                ours = [(round(r.cx, 4), round(r.cy, 4), round(r.w, 4), round(r.h, 4), r.rgb) for r in st.SurveyMarker(size_m=size, digit=digit, centred=centred).rects()]
+                with self.subTest(digit=digit, centred=centred):
+                    self.assertEqual(links["base"]["size"][:2], [size, size])
+                    self.assertEqual(sorted(boxes), sorted(ours))
         with self.assertRaises(ValueError):
             st.SurveyMarker(digit=11)
+
+    def test_the_2027_marker_has_its_digit_to_the_right_and_underlined_unless_centred(self) -> None:
+        options = st.RenderOptions(width=200, height=200, mpp=0.005, background="noise")  # the 0.6 m marker is 120 px across
+        self.assertFalse(st.SurveyMarker().centred)  # the rules' marker is the default
+        image, truth = st.render(st.SurveyMarker(digit=8), options)
+        self.assertEqual((truth["target"], truth["digit"]), ("marker27", 8))
+        self.assertEqual(truth["target_params"], {"size_m": 0.6, "digit": 8, "centred": False})
+        grey = image.max(axis=2).astype(int)
+        self.assertLess(grey[103, 139], 40)  # the middle bar of the 8: 0.195 m right of the centre, 0.015 m below it
+        self.assertGreater(grey[103, 61], 200)  # the left-hand white triangle is empty
+        self.assertLess(grey[140, 146], 40)  # the underline, 0.204 m below the centre, where it is over white
+        # Last year's plate at this size is the same picture: the rules' layout is the one it had.
+        plate, _ = st.render(st.NumberedMarker(size_m=0.6, digit=8), options)
+        np.testing.assert_array_equal(image, plate)
+        centred, truth = st.render(st.SurveyMarker(digit=8, centred=True), options)
+        self.assertEqual(truth["target_params"]["centred"], True)
+        self.assertLess(int(centred[100, 100].max()), 40)  # the middle bar of the 8, on the crossing
+        self.assertGreater(int(centred[103, 139].min()), 200)
+
+    def test_a_boundary_marker_has_no_digit_whatever_the_layout(self) -> None:
+        strips = [rect for rect in st.SurveyMarker(size_m=1.2, digit=None).rects()]
+        self.assertEqual(len(strips), 20)
+        self.assertTrue(all(rect.cx == 0.0 and rect.rgb == st.SDF_PLATE_BLACK for rect in strips))  # the X's black strips and nothing else
+        self.assertEqual(st.SurveyMarker(size_m=1.2, digit=None, centred=True).rects(), strips)
+        options = st.RenderOptions(width=300, height=300, mpp=0.005, background="noise")
+        image, truth = st.render(st.SurveyMarker(size_m=1.2, digit=None), options)
+        self.assertIsNone(truth["digit"])
+        plate = image[40:260, 40:260].max(axis=2).astype(int)  # inside the 240 px plate
+        self.assertLess(np.abs(plate - plate[:, ::-1]).max(), 30)  # left and right the same: nothing in either white triangle
+        self.assertGreater(plate[100:120, 150:].min(), 200)  # and the right-hand one is white all through
 
 
 if __name__ == "__main__":

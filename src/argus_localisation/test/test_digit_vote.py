@@ -223,7 +223,10 @@ def test_a_survey_of_small_blurred_markers_is_read_by_the_vote():
     reader, digits = survey(digit_reader.LAYOUT_2026, lambda digit: synth_targets.NumberedMarker(digit=digit))
     assert reader.abstained_count > 0  # single readings did fail
     assert digits == {digit + 1: digit for digit in range(10)}
-    reader, digits = survey(digit_reader.LAYOUT_2027, lambda digit: synth_targets.SurveyMarker(digit=digit))
+    # This year's marker, as the rules draw it, has the same cue: all ten, the 6 and the 9 among them.
+    reader, digits = survey(digit_reader.LAYOUT_RULES, lambda digit: synth_targets.SurveyMarker(digit=digit))
+    assert digits == {digit + 1: digit for digit in range(10)}
+    reader, digits = survey(digit_reader.LAYOUT_CENTRED, lambda digit: synth_targets.SurveyMarker(digit=digit, centred=True))
     assert {track: digit for track, digit in digits.items() if track not in (7, 10)} == {digit + 1: digit for digit in (0, 1, 2, 3, 4, 5, 7, 8)}
     assert digits[7] == dv.UNKNOWN and digits[10] == dv.UNKNOWN
 

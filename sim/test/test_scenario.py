@@ -172,9 +172,16 @@ def test_clutter_scenario_has_one_of_every_kind_of_object(tmp_path):
     for marker in numbered:
         base = embedded[marker["name"]].find("link[@name='base']/visual/geometry/box/size").text.split()
         assert float(base[0]) == pytest.approx(0.6)
+        # The rules' marker: the digit in the right-hand white triangle (the model's +x), with a line under it.
+        segments = [link for link in embedded[marker["name"]].findall("link") if link.get("name").startswith("seg_")]
+        assert segments and all(float(link.findtext("pose").split()[0]) > 0.05 for link in segments)
+        assert embedded[marker["name"]].find("link[@name='underline']") is not None and embedded[marker["name"]].find("link[@name='digit_field']") is None
     boundary = [item for item in truth["objects"] if item["kind"] == "marker" and item.get("digit") is None]
     assert len(boundary) == 4
-    assert all(embedded[item["name"]].find("link[@name='digit_field']") is None for item in boundary)
+    for item in boundary:
+        names = [link.get("name") for link in embedded[item["name"]].findall("link")]
+        assert float(embedded[item["name"]].find("link[@name='base']/visual/geometry/box/size").text.split()[0]) == pytest.approx(1.2)
+        assert not any(name.startswith("seg_") or name in ("underline", "digit_field") for name in names)  # 1.2 m, the X, no digit
     # The bucket is dynamic, has the scenario's mass, and stands on the X mat.
     listed = {item["kind"]: item for item in truth["objects"] if item["kind"] in ("bucket", "x_mat", "payload")}
     bucket = embedded[listed["bucket"]["name"]]

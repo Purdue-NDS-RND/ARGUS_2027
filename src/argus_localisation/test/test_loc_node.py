@@ -742,6 +742,38 @@ def test_the_digit_reader_is_behind_its_flag_and_reads_the_markers_the_detector_
     assert alone.runtime is not None and alone.runtime.pipeline.digit_reader is None and "needs features.digit_reader" in alone.logger.error.call_args[0][0]
 
 
+@pytest.mark.parametrize("digit, heading", [(6, 25.0), (6, 205.0), (9, 25.0), (9, 205.0)])
+def test_the_nodes_reader_tells_a_six_from_a_nine_on_the_rules_marker(ros, tmp_path, digit, heading):
+    """The rules' marker has its digit in the right-hand white triangle, and the reader the node makes looks for
+    it there: a 6 and a 9, each lying either way round in the frame, are read from one crop. Flags on."""
+    sys.path.insert(0, str(SRC.parent / "tools"))
+    import synth_targets
+
+    with_vision_msgs(ros)
+    options = synth_targets.RenderOptions(width=1280, height=720, mpp=0.0045, rotation_deg=heading, background="noise", supersample=2)
+    picture, _drawn = synth_targets.render(synth_targets.SurveyMarker(digit=digit), options, seed=3)
+
+    class Boxer(Model):
+        def __call__(self, image, conf, verbose):
+            box = types.SimpleNamespace(xyxy=[[640.0 - 95.0, 360.0 - 95.0, 640.0 + 95.0, 360.0 + 95.0]], conf=[0.9], cls=[0])
+            return [types.SimpleNamespace(boxes=[box])]
+
+    file = tmp_path / "yolo.engine"
+    file.write_bytes(b"stand-in")
+    ros.setitem(sys.modules, "ultralytics", types.SimpleNamespace(YOLO=lambda path, task: Boxer()))
+    settings = {"camera_mode": "sim_survey", "airframe": "sim_iris_downcam", "detector": "engine", "engine_path": str(file), "sim_only": True, "use_sim_time": True}
+    node = node_with(ros, **{**settings, "features.loc_node": True, "start_enabled": True, "features.digit_reader": True, "features.template_digit_classifier": True})
+    for index in range(-30, 10):
+        node.subscriptions[POSE_TOPIC](pose(T0 + index * 33_000_000))
+    message = image(T0)
+    message.data = picture.tobytes()
+    node.subscriptions[IMAGE_TOPIC](message)
+    assert node.runtime.pipeline.digit_reader.layout.name == "rules_2027" and node.runtime.pipeline.digit_reader.layout.side_cue
+    result = node.runtime.step()
+    assert [reading.digit for reading in result.readings] == [digit] and result.readings[0].reason == ""
+    assert node.runtime.status()["digits"]["read"] == 1 and node.runtime.status()["digits"]["abstained"] == 0
+
+
 def test_a_digit_reader_that_cannot_start_does_not_take_the_detections_with_it(ros, tmp_path):
     """The flight-safety review: the reader is extra to the boxes and the tracks. With no model to load the node
     says so and runs without it; a digit setting of the wrong kind stops nothing while the reader's flag is off."""
