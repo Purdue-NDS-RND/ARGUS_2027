@@ -1,0 +1,33 @@
+# recovery/gate_pickup_detector on a mat whose arms are 0.1 m wide in place of 0.5 m: the rules' example X has arms
+# about 2% of the mat's width. The bucket (0.2 m across) is then wider than the arms and covers their crossing.
+# Everything else is that scenario's: the green X and bucket detector and no oracle, the pickup's coordinates off
+# by up to 8 m as the seed draws them, and the GPS fix stepped 5 m north for 10 s, 41 s after arming. It is not a
+# gate's scenario. No log line is expected: the flights are judged from what the judge scores.
+description: Gate G5's flight on the green X and bucket detector, on a mat with arms 0.1 m wide - the pickup coordinates up to 8 m off and a 5 m GPS glitch in the descent, no oracle.
+mission: recovery
+site: apollo_xi
+seed: 1
+timeout_s: 600
+sequence: sim_package_recovery.yaml
+params: sim_recovery_mission.yaml
+sim_time: true
+sensor_profile: recovery
+truth_poses: true
+flags:
+  use_frame_time_pose: true
+  use_target_estimator: true
+  use_height_estimator: true
+  package_recovery: true
+node_flags:
+  recovery_cv:
+    recovery_cv: true
+targets:
+  package_recovery: bucket
+bucket: bucket
+objects:
+  - {name: x_mat, kind: x_mat, arm_width_m: 0.1, at: {east_m: 12.0, north_m: 8.0}}
+  - {name: bucket, kind: bucket, mass_kg: 1.0, at: {east_m: 12.0, north_m: 8.0}}
+wind: {level: calm}
+coordinate_error: {max_radius_m: 8.0}
+gps_events:
+  - {at_s: 41.0, kind: glitch, north_m: 5.0, for_s: 10.0}

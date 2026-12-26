@@ -1,6 +1,7 @@
 """The recovery mission's sim scenarios (REC-2): what the build hands the runner for each."""
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -112,6 +113,24 @@ def test_the_gates_flight_on_the_real_detector_differs_from_the_gates_only_in_it
         assert pickup == gate_pickup
         assert manifest["gps_events"] == gate_manifest["gps_events"] == [{"at_s": 41.0, "kind": "glitch", "north_m": 5.0, "for_s": 10.0}]
         assert sequence["features"] == gate_sequence["features"]
+
+
+def test_the_narrow_armed_flight_is_the_real_detectors_gate_flight_on_arms_a_tenth_of_a_metre_wide(tmp_path):
+    wide = yaml.safe_load((SCENARIOS / "gate_pickup_detector.yaml").read_text())
+    narrow = yaml.safe_load((SCENARIOS / "gate_pickup_detector_narrow.yaml").read_text())
+    (mat,) = [item for item in narrow["objects"] if item["kind"] == "x_mat"]
+    assert mat.pop("arm_width_m") == 0.1  # the rules' example: arms about 2% of a 5 m mat's width
+    for scenario in (wide, narrow):
+        scenario.pop("description")
+    assert narrow == wide  # nothing else differs: the detector, the coordinate error, the glitch
+    arms = {}
+    for name in ("gate_pickup_detector", "gate_pickup_detector_narrow"):
+        run = build_run(SCENARIOS / f"{name}.yaml", tmp_path / name, variant="on", seed=4)
+        world = (run / "world.sdf").read_text()
+        arms[name] = sorted(set(re.findall(r"<size>6\.5711 (\d\.\d+) 0\.002</size>", world)))  # the two arms' boxes: 6.57 m long
+        manifest = json.loads((run / "scenario.json").read_text())
+        assert manifest["launch"]["arguments"]["recovery_cv"] == "true" and "loc_node" not in manifest["launch"]["arguments"]
+    assert arms == {"gate_pickup_detector": ["0.5000"], "gate_pickup_detector_narrow": ["0.1000"]}
 
 
 def test_with_the_flags_off_the_real_detector_gate_flight_starts_no_detector(tmp_path):
