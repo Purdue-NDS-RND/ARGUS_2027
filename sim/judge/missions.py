@@ -139,11 +139,27 @@ def pass_in_order(poses: list[Pose], waypoints: list[dict], tolerance_m: float, 
 
 
 def judge_waypoint_navigation(run: Run) -> tuple[float, dict]:
+    """The maximum, less `points_per_metre` for each metre beyond the tolerance at each waypoint.
+
+    The distance is the least of the whole flight (`distance_m`): the rules
+    record the minimum distance and leave the course to the team. `hit` is
+    the stricter count, within the tolerance in the given order, which gate
+    G6 holds the flights to; it earns nothing by itself.
+    """
     s = run.settings
     waypoints = run.need("waypoints")
-    results = pass_in_order(run.vehicle(), waypoints, s["tolerance_m"], s["dimensions"])
+    poses = run.vehicle()
+    results = pass_in_order(poses, waypoints, s["tolerance_m"], s["dimensions"])
+    for result, wp in zip(results, waypoints):
+        point = (float(wp["e"]), float(wp["n"]), float(wp.get("u", 0.0)))[: s["dimensions"]]
+        nearest = min((_closest_on_leg(a, b, point)[0] for a, b in zip(poses, poses[1:])), default=None)
+        beyond = None if nearest is None else max(0.0, nearest - s["tolerance_m"])
+        result["distance_m"] = nearest
+        result["deducted"] = s["max_points"] if beyond is None else beyond * s["points_per_metre"]
     hit = sum(1 for result in results if result["hit"])
-    return hit * s["points_per_waypoint"], {"hit": hit, "of": len(results), "waypoints": results}
+    deducted = sum(result["deducted"] for result in results)
+    points = max(0.0, s["max_points"] - deducted) if results else 0.0
+    return points, {"hit": hit, "of": len(results), "deducted": deducted, "waypoints": results}
 
 
 def judge_time_trial(run: Run) -> tuple[float, dict]:
@@ -201,14 +217,17 @@ def parse_list(text: str, origin: dict) -> list[tuple[str, float, float]]:
 
 
 def score_list(entries: list[tuple[str, float, float]], markers: list[dict], s: dict) -> dict:
-    """Match the list to the true markers and add up the points.
+    """Match the list to the true markers and take off what each marker loses.
 
     The Hungarian method picks the pairing that loses the fewest points, with
-    distance as the tie-break. A row that pairs with no marker (more rows than
-    markers) is wrong on both counts.
+    distance as the tie-break. Every marker loses at most once: nothing when
+    a row has its ID and place, less for one of the two wrong, and
+    `both_wrong_penalty` when no row has either right, be there a row left
+    over to pair it with (`both_wrong`) or not (`missed`: not on the list).
+    Rows left over after that (`extra_rows`) belong to no marker.
     """
 
-    result = {"listed": len(entries), "markers": len(markers), "correct": 0, "wrong_id": 0, "wrong_location": 0, "both_wrong": 0, "missed": 0, "errors_m": [], "points": 0.0}
+    result = {"listed": len(entries), "markers": len(markers), "correct": 0, "wrong_id": 0, "wrong_location": 0, "both_wrong": 0, "missed": 0, "extra_rows": 0, "errors_m": [], "deducted": 0.0, "points": 0.0}
     paired_rows: set[int] = set()
     paired_markers: set[int] = set()
     if entries and markers:
@@ -218,11 +237,11 @@ def score_list(entries: list[tuple[str, float, float]], markers: list[dict], s: 
         loss = np.where(
             id_wrong & far,
             s["both_wrong_penalty"],
-            np.where(id_wrong, s["wrong_id_penalty"], np.where(far, s["wrong_location_penalty"], -s["points_per_marker"])),
+            np.where(id_wrong, s["wrong_id_penalty"], np.where(far, s["wrong_location_penalty"], 0.0)),
         )
         for row, col in assign(loss + 1.0e-6 * np.minimum(distance, 1000.0)):
             if id_wrong[row, col] and far[row, col]:
-                continue  # not a match at all: the row is spurious and the marker missed
+                continue  # not a match at all: neither the row nor the marker is taken
             paired_rows.add(row)
             paired_markers.add(col)
             result["errors_m"].append(float(distance[row, col]))
@@ -232,14 +251,17 @@ def score_list(entries: list[tuple[str, float, float]], markers: list[dict], s: 
                 result["wrong_location"] += 1
             else:
                 result["correct"] += 1
-    result["both_wrong"] = len(entries) - len(paired_rows)
-    result["missed"] = len(markers) - len(paired_markers)
-    result["points"] = (
-        result["correct"] * s["points_per_marker"]
-        - result["wrong_id"] * s["wrong_id_penalty"]
-        - result["wrong_location"] * s["wrong_location_penalty"]
-        - result["both_wrong"] * s["both_wrong_penalty"]
+    rows_left, markers_left = len(entries) - len(paired_rows), len(markers) - len(paired_markers)
+    result["both_wrong"] = min(rows_left, markers_left)
+    result["missed"] = markers_left - result["both_wrong"]
+    result["extra_rows"] = rows_left - result["both_wrong"]
+    result["deducted"] = (
+        result["wrong_id"] * s["wrong_id_penalty"]
+        + result["wrong_location"] * s["wrong_location_penalty"]
+        + (result["both_wrong"] + result["missed"]) * s["both_wrong_penalty"]
+        + result["extra_rows"] * s["extra_row_penalty"]
     )
+    result["points"] = max(0.0, s["max_points"] - result["deducted"])
     return result
 
 
