@@ -8,7 +8,8 @@ No ROS needed (numpy and OpenCV only). Four targets, drawn to scale in metres:
   marker    0.61 m black-and-white plate with a 7-segment digit and underline, as
             build_bw_target_sdf
   marker27  the 2027 localisation marker: a 0.6 m black-and-white X plate with its
-            7-segment digit centred on the X, as build_marker_sdf
+            7-segment digit in the right-hand white triangle and underlined (the
+            rules, Rev 1, page 15), as build_marker_sdf
 
 Each image comes with exact ground truth: the sub-pixel centre, four corners, the digit
 and the rotation. Pixel coordinates follow OpenCV: pixel (0, 0) is centred on (0.0, 0.0).
@@ -283,11 +284,16 @@ class NumberedMarker:
 @dataclass(frozen=True)
 class SurveyMarker:
     """build_marker_sdf: the 2027 localisation marker. A white plate, black top and bottom
-    triangles built from ten stepped strips, and a 7-segment digit on a white field centred
-    on the X; no underline. With no digit (None) it is a boundary marker."""
+    triangles built from ten stepped strips, and a 7-segment digit in the right-hand white
+    triangle with a line under it, as the rules draw it (Rev 1, page 15) and as last year's
+    plate has it. With no digit (None) it is a boundary marker.
+
+    `centred` is the layout the model had first: the digit on a white field over the
+    crossing, no underline, and so nothing to say which way up the marker is."""
 
     size_m: float = 0.6
     digit: Optional[int] = 1
+    centred: bool = False
 
     name = "marker27"
 
@@ -313,23 +319,28 @@ class SurveyMarker:
                 rects.append(Rect(0.0, sign * y, size * (0.05 + 0.95 * y / half), strip_h, SDF_PLATE_BLACK))
         if self.digit is None:
             return rects
-        s = size * 0.5
-        rects.append(Rect(0.0, 0.0, s * 0.6, s, SDF_WHITE))  # the digit's field, over the crossing
+        if self.centred:
+            cx, cy, s = 0.0, 0.0, size * 0.5
+            rects.append(Rect(0.0, 0.0, s * 0.6, s, SDF_WHITE))  # the digit's field, over the crossing
+        else:
+            cx, cy, s = half * 0.65, -half * 0.05, size * 0.42  # build_bw_target_sdf's: in the right-hand white triangle
         seg_len, seg_w, v_len = s * 0.4, s * 0.12, s * 0.35
-        top_y, bot_y = s * 0.35, -s * 0.35
-        left_x, right_x = -seg_len * 0.4, seg_len * 0.4
+        top_y, mid_y, bot_y = cy + s * 0.35, cy, cy - s * 0.35
+        left_x, right_x = cx - seg_len * 0.4, cx + seg_len * 0.4
         segments = (
-            (0.0, top_y, seg_len, seg_w),  # A
-            (right_x, top_y / 2, seg_w, v_len),  # B
-            (right_x, bot_y / 2, seg_w, v_len),  # C
-            (0.0, bot_y, seg_len, seg_w),  # D
-            (left_x, bot_y / 2, seg_w, v_len),  # E
-            (left_x, top_y / 2, seg_w, v_len),  # F
-            (0.0, 0.0, seg_len, seg_w),  # G
+            (cx, top_y, seg_len, seg_w),  # A
+            (right_x, (top_y + mid_y) / 2, seg_w, v_len),  # B
+            (right_x, (mid_y + bot_y) / 2, seg_w, v_len),  # C
+            (cx, bot_y, seg_len, seg_w),  # D
+            (left_x, (mid_y + bot_y) / 2, seg_w, v_len),  # E
+            (left_x, (top_y + mid_y) / 2, seg_w, v_len),  # F
+            (cx, mid_y, seg_len, seg_w),  # G
         )
         for on, (x, y, w, h) in zip(DIGIT_SEGMENTS[self.digit], segments):
             if on:
                 rects.append(Rect(x, y, w, h, SDF_DIGIT_BLACK))
+        if not self.centred:
+            rects.append(Rect(cx, cy - s * 0.75, size * 0.18, size * 0.025, SDF_DIGIT_BLACK))  # the underline
         return rects
 
     def corners_m(self) -> np.ndarray:
@@ -345,7 +356,7 @@ class SurveyMarker:
         return rgb, inside
 
     def params(self) -> dict:
-        return {"size_m": self.size_m, "digit": self.digit}
+        return {"size_m": self.size_m, "digit": self.digit, "centred": self.centred}
 
 
 Target = Union[Bullseye, XMat, NumberedMarker, SurveyMarker]

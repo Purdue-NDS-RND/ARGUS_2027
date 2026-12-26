@@ -23,7 +23,8 @@ on which no waypoint at all was reached fails.
 
 The mission never takes the vehicle back from somebody else. In AUTO, a mode that is neither AUTO nor GUIDED is the
 safety pilot's or a failsafe's: the mission then commands nothing and asks for no mode, and carries on only if
-AUTO or GUIDED comes back. It asks for GUIDED only out of the AUTO it asked for itself (at the route's end, when
+AUTO or GUIDED comes back. AUTO is asked for only while the mode is GUIDED: with any other when the upload is
+answered (or given up) it does the same, and carries on in GUIDED once that is back. It asks for GUIDED only out of the AUTO it asked for itself (at the route's end, when
 AUTO stalls, and when the mission is left while AUTO is still flying), three times at most.
 
 With a `flight_boundary` in the mission's config (latitude and longitude corners) the run-in point and a reordered
@@ -312,13 +313,24 @@ class Route2027:
             self._mode_asked = True
             self._since = context.now()
             return MissionStatus.RUNNING
-        if self._pending == "refused" or (self._pending is None and waited >= AUTO_ANSWER_WAIT_S):
+        if self._pending is None and waited < AUTO_ANSWER_WAIT_S:
+            return MissionStatus.RUNNING
+        mode = self._mode(context)
+        if mode != "GUIDED":
+            return self._pause(context, f"The mode is {mode or 'unknown'}, not GUIDED, now that the upload is over: AUTO is not asked for")
+        if self._pending != "ok":
             return self._fall_back(context, "the mission upload was refused" if self._pending else "the mission upload was not answered")
-        if self._pending == "ok":
-            self._to(context, AUTO_MODE)
-            context.clear_global_position_setpoint()
-            self._auto_requested = True
-            context.request_mode_change("AUTO", self._answer(AUTO_MODE))
+        self._to(context, AUTO_MODE)
+        context.clear_global_position_setpoint()
+        self._auto_requested = True
+        context.request_mode_change("AUTO", self._answer(AUTO_MODE))
+        return MissionStatus.RUNNING
+
+    def _pause(self, context: Any, why: str) -> MissionStatus:
+        """Not ours to undo: the safety pilot's switch, or a failsafe. Nothing is commanded and no mode asked for."""
+        self._log(context, f"{why}: taken by the pilot or a failsafe. The mission commands nothing", warn=True)
+        context.clear_global_position_setpoint()
+        self._to(context, AUTO_PAUSED)
         return MissionStatus.RUNNING
 
     def _auto_mode(self, context: Any) -> MissionStatus:
@@ -354,20 +366,16 @@ class Route2027:
             self.run_in = None
             return self._fall_back(context, "the mode is GUIDED again")
         if mode != "AUTO":
-            # Not ours to undo: the safety pilot's switch, or a failsafe. Nothing is commanded and no mode asked for.
-            self._log(context, f"The mode is {mode or 'unknown'}, not the AUTO this mission asked for: taken by the pilot or a failsafe. The mission commands nothing", warn=True)
-            context.clear_global_position_setpoint()
-            self._to(context, AUTO_PAUSED)
-            return MissionStatus.RUNNING
+            return self._pause(context, f"The mode is {mode or 'unknown'}, not the AUTO this mission asked for")
         if context.seconds_since(self._auto_progress_at) >= self._auto_stall_s:
             self.run_in = None
             return self._fall_back(context, f"no progress toward {self._waypoint().name} in {self._auto_stall_s:g} s of AUTO")
         return MissionStatus.RUNNING
 
     def _auto_paused(self, context: Any) -> MissionStatus:
-        """Somebody else has the vehicle. The mission waits, commanding nothing, for AUTO or GUIDED to come back."""
+        """Somebody else has the vehicle. The mission waits, commanding nothing, for GUIDED or its own AUTO to come back."""
         mode = self._mode(context)
-        if mode == "AUTO":
+        if mode == "AUTO" and self._auto_requested:  # (an AUTO it never asked for is somebody else's too)
             self._auto_progress_at, self._auto_nearest_m = context.now(), math.inf
             self._to(context, AUTO_FLY)
         elif mode == "GUIDED":

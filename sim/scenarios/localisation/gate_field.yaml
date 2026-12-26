@@ -4,9 +4,9 @@
 # The whole localisation chain runs beside the executor, as in survey_list: the sim's oracle detector (no
 # trained detector exists while training data is on hold), the tracker, the weighted median, the digit reader
 # with its template stand-in for the sim's marker model, the vote, and the judges' list.
-# The gate's line is 95% of the markers listed with the right ID. The sim's marker model has nothing that says
-# which way up it is, so its 6 and its 9 are the same picture turned half round, and the reader answers neither
-# (LOC-6; organiser question 8): the field has both, as a real one may.
+# The gate's line is 95% of the markers listed with the right ID. The sim's marker is the rules' (Rev 1, page 15):
+# its digit is in the right-hand white triangle, underlined, which is what tells a 6 from a 9 turned half round.
+# The field has both, as a real one may.
 description: Gate G4's field, ten markers 0 to 9 at random places and their own headings; the judges' list is scored.
 mission: localisation
 site: apollo_xi

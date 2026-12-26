@@ -37,12 +37,14 @@ def test_the_logged_survey_is_looked_at_again_and_the_merged_list_is_written_wit
     assert tool.main([str(logged), *CAMERA, "--out", str(out)], detector=made.PlateDetector()) == 0
     said = capsys.readouterr().out
     assert "second pass: 40 of 40 logged frame(s) looked at" in said and "(every frame was looked at)" in said
-    assert "merged with the flight's 2 marker track(s): 1 row(s) in the list, 3 marker(s) found and not read" in said
+    assert "merged with the flight's 2 marker track(s): 4 row(s) in the list, 3 with a guessed digit, 0 marker(s) with no place" in said
     assert "new: a marker at (12.0, -1.0) m, not read" in said and "new: a marker at (20.0, 1.5) m, not read" in said
     rows = (out / "judges_list.csv").read_text().splitlines()
-    assert rows[0] == "ID,Latitude,Longitude" and len(rows) == 2 and rows[1].startswith("4,34.17500")
+    assert rows[0] == "ID,Latitude,Longitude" and len(rows) == 5
+    assert sorted(row.split(",")[0] for row in rows[1:]) == ["0", "1", "2", "4"]  # the plate read as 4; the three nobody read, each with a digit no other row has
+    read = next(row for row in rows if row.startswith("4,34.17500"))
     # The row's place is between the flight's and the second pass's, nearer the second pass's (it saw the plate more often).
-    latitude, longitude = (float(value) for value in rows[1].split(",")[1:])
+    latitude, longitude = (float(value) for value in read.split(",")[1:])
     east = (longitude - ORIGIN[1]) * 111_319.49 * math.cos(math.radians(ORIGIN[0]))
     assert 4.0 < east < 4.15 and (out / "judges_list.kml").is_file()
     assert "tools/judges_list_view.py" in said and "--against" in said
@@ -150,6 +152,6 @@ def test_a_digit_read_in_the_second_pass_reaches_the_merged_list(tmp_path, capsy
     out = tmp_path / "list"
     assert tool.main([str(folder), "--camera-mode", "sim_survey", "--airframe", "sim_iris_downcam", "--out", str(out)], detector=PlateBoxer(), digit_classifier=digit_reader.TemplateDigitClassifier()) == 0
     said = capsys.readouterr().out
-    assert "1 row(s) in the list, 0 marker(s) found and not read" in said and "track 1: digit not read -> 7" in said
+    assert "1 row(s) in the list, 0 with a guessed digit, 0 marker(s) with no place" in said and "track 1: digit not read -> 7" in said
     rows = (out / "judges_list.csv").read_text().splitlines()
     assert len(rows) == 2 and rows[1].startswith("7,34.1750")

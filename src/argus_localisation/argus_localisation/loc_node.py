@@ -74,7 +74,8 @@ With it on:
     (`ID,Latitude,Longitude`), a KML and a map image, each replaced whole
     as the list changes, on a thread of its own. The local frame is placed
     on the earth from the fixes on GPS_TOPIC, and the count goes to the
-    ground station as a STATUSTEXT.
+    ground station as a STATUSTEXT. A marker with no digit yet is listed
+    with a guess, marked as one; its track goes out unread all the same.
   - `features.loc_median_position` (with the tracker on) makes a track's
     published position the weighted median of its sightings
     (final_position.py, LOC-9) instead of the filter's position.
@@ -133,7 +134,7 @@ class LocNode(Node):
         self._list_text_sent_ns: Optional[int] = None
         self._statustexts = 0
         self._statustext_error = ""
-        self._list_counts = (0, 0)
+        self._list_counts = (0, 0, 0)
         self._statustext: Any = None
         try:
             self.declare_parameter("features.loc_node", False)
@@ -447,7 +448,7 @@ class LocNode(Node):
                 self.create_subscription(NavSatFix, GPS_TOPIC, self._on_fix, qos_profile_sensor_data)
             except Exception as error:  # noqa: BLE001
                 self._list_error = f"no GPS fixes to place the list by ({error})"
-                self.get_logger().error(f"the judges' list has {self._list_error}: its markers stay unread")
+                self.get_logger().error(f"the judges' list has {self._list_error}: its markers cannot be placed")
             try:
                 from mavros_msgs.msg import StatusText
 
@@ -621,13 +622,14 @@ class LocNode(Node):
             return
         try:
             module = self._judges_list_module
-            rows, unread = module.rows_from_tracks(states, self._list_origin.origin())
-            self._list_writer.offer(rows, unread, module.boundary_of(states))
-            self._list_counts = (len(rows), len(unread))
-            text = module.status_text(rows, unread, not_written=bool(self._list_writer.judges_list.error))
+            rows, unplaced = module.rows_from_tracks(states, self._list_origin.origin())
+            self._list_writer.offer(rows, unplaced, module.boundary_of(states))
+            self._list_counts = (len(rows), sum(row.guess for row in rows), len(unplaced))
+            text = module.status_text(rows, unplaced, not_written=bool(self._list_writer.judges_list.error))
             if text != self._list_text:
                 self._list_text = text
-                self.get_logger().info(f"localisation: {text}")
+                every = rows and not unplaced and not any(row.guess for row in rows)  # said in the log alone: a scenario's expect_log holds a flight to it
+                self.get_logger().info(f"localisation: {text}{' (every digit read)' if every else ''}")
             self._send_count()
         except Exception as error:  # noqa: BLE001  (the list is extra to the tracks)
             self.runtime.note_fault(f"{type(error).__name__}: {error}")
@@ -672,7 +674,8 @@ class LocNode(Node):
                     self._statustext_error = str(error)
             status["list"] = {
                 "rows": self._list_counts[0],
-                "unread": self._list_counts[1],  # listed markers with no digit yet, or no origin to place them by
+                "guessed": self._list_counts[1],  # of the rows, those whose digit was not read
+                "unplaced": self._list_counts[2],  # markers with no row: no origin to place them by
                 "written": 0 if kept is None else int(kept.written),
                 "file": "" if kept is None else str(kept.csv_path),
                 "origin_fixes": 0 if self._list_origin is None else int(self._list_origin.pairs),

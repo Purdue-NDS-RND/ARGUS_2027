@@ -88,6 +88,21 @@ def test_cli_reads_the_judges_list_for_localisation(tmp_path):
     score = json.loads((run / "score.json").read_text())
     assert score["details"]["correct"] == 1
     assert score["details"]["merged"] is None
+    assert (score["base_points"], score["points"]) == (14.0, 17.5) and "17.50 points, (14.00 + 3.50 autonomy)" in result.stdout
+    # The same place under another ID: half a point.
+    (run / "judges_list.csv").write_text((run / "judges_list.csv").read_text().replace("\n4,", "\n5,"))
+    assert run_cli(run).returncode == 0 and json.loads((run / "score.json").read_text())["base_points"] == 13.5
+
+
+def test_cli_scores_waypoints_by_how_far_beyond_a_metre_they_were_missed(tmp_path):
+    run = write_run(tmp_path / "run", {"mission": "waypoint_navigation", "vehicle_ground_offset_m": 0.19})
+    # The flight goes through the first and tops out 2.5 m under the second: 1.5 m beyond the metre.
+    waypoints = [{"name": "wp1", "e": 10.1, "n": 15.0, "u": 15.0}, {"name": "wp2", "e": 0.0, "n": 0.0, "u": 17.5}]
+    (run / "truth.json").write_text(json.dumps({**TRUTH, "waypoints": waypoints}))
+    result = run_cli(run)
+    assert result.returncode == 0, result.stderr
+    score = json.loads((run / "score.json").read_text())
+    assert score["points"] == score["base_points"] and abs(score["points"] - 8.5) < 1e-6
 
 
 def test_cli_scores_a_missing_judges_list_as_zero(tmp_path):

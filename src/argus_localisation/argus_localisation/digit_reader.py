@@ -11,10 +11,11 @@ Behind the node flag `features.digit_reader`. For each crop the pipeline cuts
      square (PATCH_PX): the marker as seen from straight above.
   3. **Which way up.** The X's arms settle the quarter turn: the black
      triangles are top and bottom. The half turn is the marker's own cue
-     when its layout has one (last year's plate has its digit in the
-     right-hand white triangle). The 2027 marker, with its digit centred on
-     the X, has none in this repo's model (the font and its 6/9 mark are an
-     open question to the organisers).
+     when its layout has one: the 2027 rules (Rev 1, page 15) draw the
+     digit in the right-hand white triangle, underlined, as last year's
+     plate had it, and that is the default layout (LAYOUT_RULES). A layout
+     with the digit centred on the X (LAYOUT_CENTRED, kept by its name in
+     LAYOUTS) has no cue.
   4. **The digit.** A `DigitClassifier` looks at the patch in all four
      quarter turns. With a cue, the turn the cue gives is the reading. With
      none, the two ways up the X allows are compared: a digit that reads
@@ -145,11 +146,15 @@ class MarkerLayout:
         return tuple((np.abs(_X - self.digit_cx) <= half_w) & (np.abs(_Y - (self.digit_cy + sign * size * 0.175)) <= half_h) for sign in (1.0, -1.0))
 
 
-# The 2027 marker (build_marker_sdf): the digit centred on the X, half the marker high, no underline.
-LAYOUT_2027 = MarkerLayout("x_2027", 0.0, 0.0, 1.0, side_cue=False)
-# Last year's plate (build_bw_target_sdf, and tools/synth_targets.py's NumberedMarker): the digit in the right-hand white triangle.
+# The 2027 marker as the rules draw it (Rev 1, page 15; build_marker_sdf, and tools/synth_targets.py's SurveyMarker):
+# the digit in the right-hand white triangle, underlined. The default.
+LAYOUT_RULES = MarkerLayout("rules_2027", 0.65, -0.05, 0.84, side_cue=True)
+# The digit centred on the X, half the marker high, no underline (build_marker_sdf's `centred`): what the sim's
+# marker was before the rules' page was read (it was called "x_2027" then). Kept by name; it has no cue for 6 against 9.
+LAYOUT_CENTRED = MarkerLayout("centred_2027", 0.0, 0.0, 1.0, side_cue=False)
+# Last year's 0.61 m plate (build_bw_target_sdf, and tools/synth_targets.py's NumberedMarker): the same place for the digit as the rules'.
 LAYOUT_2026 = MarkerLayout("plate_2026", 0.65, -0.05, 0.84, side_cue=True)
-LAYOUTS = {layout.name: layout for layout in (LAYOUT_2027, LAYOUT_2026)}
+LAYOUTS = {layout.name: layout for layout in (LAYOUT_RULES, LAYOUT_CENTRED, LAYOUT_2026)}
 
 
 @dataclass(frozen=True)
@@ -190,7 +195,7 @@ class TemplateDigitClassifier:
 
     name = "template (stand-in)"
 
-    def __init__(self, layout: MarkerLayout = LAYOUT_2027, sharpen: float = 3.0) -> None:
+    def __init__(self, layout: MarkerLayout = LAYOUT_RULES, sharpen: float = 3.0) -> None:
         self.layout = layout
         self._segments, self._holes = layout.segment_masks(), layout.hole_masks()
         self._sharpen = float(sharpen)
@@ -385,7 +390,7 @@ def warp_to_patch(crop: np.ndarray, corners: np.ndarray, origin: Tuple[int, int]
     return cv2.remap(grey, maps[:, :, 0].copy(), maps[:, :, 1].copy(), cv2.INTER_LINEAR)
 
 
-def upright(patch: np.ndarray, layout: MarkerLayout = LAYOUT_2027) -> Tuple[Optional[np.ndarray], int, bool, str]:
+def upright(patch: np.ndarray, layout: MarkerLayout = LAYOUT_RULES) -> Tuple[Optional[np.ndarray], int, bool, str]:
     """(the patch with its black triangles top and bottom, quarter turns made, whether the half turn is settled, why not).
 
     The X's arms settle the quarter turn. The half turn is settled only by
@@ -425,7 +430,7 @@ class DigitReader:
         classifier: Any,
         camera: Any = None,
         min_confidence: float = MIN_CONFIDENCE,
-        layout: MarkerLayout = LAYOUT_2027,
+        layout: MarkerLayout = LAYOUT_RULES,
         budget_s: float = READ_BUDGET_S,
     ) -> None:
         if isinstance(min_confidence, bool) or not isinstance(min_confidence, (int, float)) or not 0.5 <= float(min_confidence) <= 1.0:

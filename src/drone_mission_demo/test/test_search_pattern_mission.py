@@ -262,9 +262,106 @@ def test_a_moment_on_the_barometer_does_not_pull_the_survey_down_to_home_level()
     context.ground_up, context.height_source = 0.0, "baro"  # the barometer's height: above home
     context.run(mission, 1.0)
     assert min(up for _e, _n, up, _yaw in context.setpoints[-20:]) > 2.6 + HEIGHT - 0.4  # the rangefinder's ground is kept
-    # A rangefinder that stays away leaves the height to the barometer: its survey height, half a metre higher, above home.
+    # Nor does a rangefinder that stays away leave the height to the barometer: the ground it found stands.
     context.run(mission, 8.0)
-    assert context.setpoints[-1][2] == pytest.approx(HEIGHT + survey_height.BARO_MARGIN_M, abs=0.2)
+    assert min(up for _e, _n, up, _yaw in context.setpoints[-180:]) > 2.6 + HEIGHT - 0.4
+
+
+FIELD_UP = 5.0  # the field is this far above home, and the sequence does not say so
+FLOOR = 7.62  # the rules' floor for the survey, above the ground
+
+
+def over_the_high_field(until=SearchState.SURVEY):
+    """A survey over ground 5 m above home, its height the rangefinder's so far."""
+    context = Context()
+    context.ground_up, context.position[2], context.local_pose.pose.position.z = FIELD_UP, FIELD_UP + 11.0, FIELD_UP + 11.0
+    mission = mission_for(context)
+    context.run(mission, 60.0, until=lambda m, _s: m.state == until)
+    assert mission.state == until
+    return context, mission
+
+
+def rangefinder_drops_out(context):
+    context.ground_up, context.height_source = 0.0, "baro"  # the barometer's height is above home
+
+
+def put_at(context, up):
+    context.fly = False
+    context.position[2] = context.local_pose.pose.position.z = up
+
+
+def test_ten_seconds_without_the_rangefinder_over_ground_5_m_above_home_do_not_lower_the_survey():
+    context, mission = over_the_high_field()
+    context.run(mission, 3.0)
+    rangefinder_drops_out(context)
+    before, lowest = len(context.setpoints), math.inf
+    for _ in range(200):  # 10 s
+        context.tick(mission)
+        lowest = min(lowest, context.position[2] - FIELD_UP)
+    commanded = min(up for _e, _n, up, _yaw in context.setpoints[before:]) - FIELD_UP
+    assert commanded > HEIGHT - 0.1, f"the survey was commanded down to {commanded:.2f} m above the ground (the floor is {FLOOR} m)"
+    assert lowest > FLOOR and mission.state == SearchState.SURVEY
+    # The rangefinder back, on lower ground: its height may lower the setpoint again.
+    context.ground_up, context.height_source = FIELD_UP - 1.0, "rangefinder"
+    context.run(mission, 5.0)
+    assert context.setpoints[-1][2] == pytest.approx(FIELD_UP - 1.0 + HEIGHT, abs=0.1)
+
+
+def test_after_the_rangefinder_another_height_may_still_raise_the_survey():
+    context, mission = over_the_high_field()
+    context.run(mission, 3.0)
+    context.ground_up, context.height_source = FIELD_UP + 1.5, "baro"
+    context.run(mission, 10.0)
+    assert context.setpoints[-1][2] == pytest.approx(FIELD_UP + 1.5 + HEIGHT + survey_height.BARO_MARGIN_M, abs=0.1)
+
+
+def test_the_rangefinder_lost_on_the_way_to_the_first_track_does_not_lower_the_survey():
+    context, mission = over_the_high_field(until=SearchState.CLIMB)
+    context.run(mission, 1.0)
+    assert mission.state == SearchState.CLIMB
+    rangefinder_drops_out(context)
+    before = len(context.setpoints)
+    context.run(mission, 60.0, until=lambda m, _s: m.state == SearchState.SURVEY)
+    assert mission.state == SearchState.SURVEY
+    context.run(mission, 10.0)
+    commanded = min(up for _e, _n, up, _yaw in context.setpoints[before:]) - FIELD_UP
+    assert commanded > HEIGHT - 0.1, f"the survey was commanded down to {commanded:.2f} m above the ground"
+
+
+@pytest.mark.parametrize("sunk_to_up, state", [(8.5, SearchState.SURVEY), (8.0, SearchState.ENDING)])
+def test_the_guards_climb_on_the_barometer_is_never_to_below_the_rangefinders_survey_height(sunk_to_up, state):
+    """8.5 m above home is the guard's RECOVER on the barometer, 8.0 m its ABORT; both ask for 11.17 m above home."""
+    context, mission = over_the_high_field()
+    context.run(mission, 3.0)
+    rangefinder_drops_out(context)
+    context.run(mission, 1.0)
+    put_at(context, sunk_to_up)
+    context.tick(mission)
+    assert mission.state == state
+    commanded = context.setpoints[-1][2] - FIELD_UP
+    assert commanded > HEIGHT - 0.1, f"the climb back was only to {commanded:.2f} m above the ground"
+
+
+def test_a_climb_the_rangefinder_asked_for_stands_when_the_height_is_then_the_barometers_or_none():
+    for lost in ("baro", "no height", "comes and goes"):
+        context, mission = over_the_high_field()
+        context.run(mission, 3.0)
+        context.ground_up = FIELD_UP + 3.0  # the ground comes close: 7.7 to 8.2 m under the vehicle is the guard's RECOVER
+        put_at(context, FIELD_UP + 3.0 + 8.1)
+        context.tick(mission)
+        assert mission.recovering and context.setpoints[-1][2] == pytest.approx(FIELD_UP + 3.0 + HEIGHT, abs=0.05)
+        before = len(context.setpoints)
+        if lost == "baro":
+            rangefinder_drops_out(context)
+            context.run(mission, 10.0)
+        else:  # five seconds of it end the survey, on a tick with no height or, if it came back just then, on one with the rangefinder's
+            context.no_height = True
+            context.run(mission, 4.9)
+            context.no_height = lost == "no height"
+            context.run(mission, 5.0, until=lambda m, s: s != MissionStatus.RUNNING)
+            assert mission.state == SearchState.ENDING and context.loc_calls == [True, False]
+        commanded = min(up for _e, _n, up, _yaw in context.setpoints[before:]) - FIELD_UP - 3.0
+        assert commanded > HEIGHT - 0.1, f"{lost}: the climb was given up for {commanded:.2f} m above the ground"
 
 
 def test_the_height_is_asked_for_with_the_sequences_ground_offset():

@@ -24,14 +24,39 @@ def test_a_small_run_counts_answers_and_abstentions_and_repeats_with_its_seed():
     assert report["count"] == 40 and report["answered"] == report["right"] + report["wrong"] and report["answered"] + sum(report["abstained"].values()) == 40
     assert (report["unreadable"], report["unreadable_answered"]) == (0, 0)
     assert report["coverage"] == report["answered"] / 40 and report["precision"] >= 0.97
-    assert (report["classifier"], report["layout"]) == ("template (stand-in)", "x_2027") and "115 to 143 px" in report["source"]
-    assert steady(report) == steady(tool.evaluate(count=40, seed=5))
-    # This year's marker does not say which way up: its 6s and 9s are left, and counted apart.
-    assert report["six_nine"] > 0 and report["six_nine_left"] == report["abstained"]["a 6 or a 9"] and report["coverage_but_six_nine"] > report["coverage"]
+    # With no layout named it is this year's marker as the rules draw it: the digit to one side.
+    assert (report["classifier"], report["layout"]) == ("template (stand-in)", "rules_2027") and "115 to 143 px" in report["source"]
+    assert steady(report) == steady(tool.evaluate(count=40, seed=5)) == steady(tool.evaluate(count=40, seed=5, layout="rules_2027"))
+    # That says which way up: its 6s and 9s are answered like any digit.
+    assert report["six_nine"] > 0 and report["six_nine_left"] == 0 and "a 6 or a 9" not in report["abstained"] and report["coverage"] >= 0.9
     assert report["ms_a_crop"]["median"] > 0.0 and report["ms_a_crop"]["p95"] >= report["ms_a_crop"]["median"]
     lines = tool.summary(report)
-    assert "precision" in lines[0] and "coverage" in lines[0] and "stand-in" in lines[1] and any("6 or 9" in line for line in lines) and "time a crop" in lines[-1]
+    assert "precision" in lines[0] and "coverage" in lines[0] and "stand-in" in lines[1] and "rules_2027" in lines[1] and not any("6 or 9" in line for line in lines) and "time a crop" in lines[-1]
     json.dumps(report)
+
+
+def test_the_centred_layout_is_still_scored_by_its_name_and_its_sixes_and_nines_are_left():
+    report = tool.evaluate(count=40, seed=5, layout="centred_2027")
+    assert report["layout"] == "centred_2027" and report["count"] == 40
+    # The marker with its digit on the X does not say which way up: its 6s and 9s are left, and counted apart.
+    assert report["six_nine"] > 0 and report["six_nine_left"] == report["abstained"]["a 6 or a 9"] and report["coverage_but_six_nine"] > report["coverage"]
+    assert any("6 or 9" in line for line in tool.summary(report))
+    # The crops are that layout's markers: the default reader, which looks to the right of the X, answers none of them wrongly.
+    crops = list(tool.synthetic_crops(10, 5, tool.DEFAULT_MPP, "centred_2027"))
+    assert tool.score(tool.make_reader("centred_2027"), iter(crops))["right"] >= 6
+    assert tool.score(tool.make_reader(), iter(crops))["wrong"] == 0
+
+
+def test_the_command_line_takes_each_layout_by_name_and_refuses_another(capsys):
+    from argus_localisation import digit_reader
+
+    assert tool.DEFAULT_LAYOUT == digit_reader.LAYOUT_RULES.name == digit_reader.DigitReader(digit_reader.TemplateDigitClassifier()).layout.name
+    assert tool.LAYOUT_NAMES == tuple(digit_reader.LAYOUTS) and tool.make_reader().layout is digit_reader.LAYOUT_RULES
+    assert tool.main(["--n", "30", "--seed", "5"]) == 0 and "marker layout rules_2027" in capsys.readouterr().out
+    assert tool.main(["--n", "30", "--seed", "5", "--layout", "centred_2027"]) == 1 and "marker layout centred_2027" in capsys.readouterr().out
+    assert tool.main(["--n", "30", "--seed", "5", "--layout", "plate_2026"]) == 0 and "marker layout plate_2026" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        tool.main(["--layout", "x_2027"])
 
 
 def test_last_years_plate_has_a_cue_and_its_sixes_and_nines_are_answered():
@@ -63,7 +88,7 @@ def crop_set(folder, count=12, seed=3, digits=None):
     """A labelled crop set as the field day's will be: crop images and a labels.csv. Generated, not recorded."""
     folder.mkdir()
     lines = ["file,digit"]
-    for index, (crop, digit) in enumerate(tool.synthetic_crops(count, seed, tool.DEFAULT_MPP, "x_2027")):
+    for index, (crop, digit) in enumerate(tool.synthetic_crops(count, seed, tool.DEFAULT_MPP, "rules_2027")):
         if digits is not None and digit not in digits:
             continue
         cv2.imwrite(str(folder / f"crop_{index:03d}.png"), crop.image)
@@ -118,7 +143,7 @@ def test_a_crop_labelled_unreadable_is_not_asked_for_and_an_answer_on_it_is_a_wr
     folder = tmp_path / "day"
     written = crop_set(folder, count=6, digits={0, 1, 2, 3, 4, 5, 7, 8})
     cv2.imwrite(str(folder / "grass.png"), np.full((180, 180, 3), (85, 120, 95), dtype=np.uint8))
-    clear = next(crop for crop, digit in tool.synthetic_crops(20, 9, tool.DEFAULT_MPP, "x_2027") if digit == 3)
+    clear = next(crop for crop, digit in tool.synthetic_crops(20, 9, tool.DEFAULT_MPP, "rules_2027") if digit == 3)
     cv2.imwrite(str(folder / "clear.png"), clear.image)
     with (folder / tool.LABELS_FILE).open("a") as labels:
         labels.write("grass.png,unreadable\nclear.png,Unreadable\n")

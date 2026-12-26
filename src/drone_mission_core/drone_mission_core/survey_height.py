@@ -38,6 +38,8 @@ mission's failure policy's to handle, not a blind climb.
 The barometer's 0.5 m is an allowance, not knowledge: over ground more than
 that above home (beyond the ground offset the mission passes to
 `height_agl`) a survey on the barometer alone is lower than it counts.
+So once the rangefinder has given the ground's height, `setpoint_up` lets a
+height from any other source raise the survey's setpoint but never lower it.
 
 The mission that flies the survey (LOC-3's search_pattern) acts on the
 answer; nothing here commands anything. No ROS; the standard library only.
@@ -97,6 +99,15 @@ def survey_height(config: Mapping[str, Any]) -> float:
     if "survey_height_m" not in config:
         return LOG_JUDGED_HEIGHT_M if judged else DEFAULT_HEIGHT_M
     return _checked_height(config["survey_height_m"], "survey_height_m")
+
+
+def setpoint_up(wanted_up_m: float, standing_up_m: Optional[float], height: Any, ground_found: bool) -> float:
+    """The survey's next height setpoint, in the local frame: `wanted_up_m`, worked out from `height`, or the one
+    that stands when `wanted_up_m` is lower and the height is not the rangefinder's (or there is none) although the
+    rangefinder has found the ground before (`ground_found`)."""
+    if standing_up_m is None or not ground_found or (height is not None and getattr(height, "source", "") == RANGEFINDER):
+        return wanted_up_m
+    return max(wanted_up_m, standing_up_m)
 
 
 @dataclass(frozen=True)

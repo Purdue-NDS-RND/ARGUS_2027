@@ -9,18 +9,21 @@
 A Monte Carlo over the missions' chances (tools/score_model.yaml: each number
 with where it comes from). One draw is one competition: every turn's flight
 is flown, its mission scores what the judges' rules give for a drawn
-outcome, and the best `best_of` missions are added up.
+outcome, and the best `best_of` missions are added up. The rules' points and
+penalties are the judge's own settings (sim/judge/score.py), read when the
+inputs are loaded: they are kept there and nowhere else.
 
 Every mission has its own guaranteed turn (lead, 2 Dec 2026): a turn holds
 one mission, and a mission that fails costs the missions after it nothing.
-How long a turn is, the retry rules and the day-by-day schedule are not
-known, and none of them is modelled.
+How long a turn is and the day-by-day schedule are not known, and neither is
+modelled.
 
 What a draw holds:
 
-  - A mission that is flown scores by its kind: a count of waypoints passed;
-    points by rank for the time trial; markers right less the wrong ones for
-    the localisation; the maximum less the miss in metres for the drop, the
+  - A mission that is flown scores by its kind: the maximum less the metres
+    beyond the tolerance at each waypoint; points by rank for the time trial;
+    the maximum less what each marker wrong or not listed costs for the
+    localisation; the maximum less the miss in metres for the drop, the
     delivery and the recovery, with the chance of the rules' penalty. A
     mission that is not flown, or fails, scores nothing.
   - The four bonus missions gain the autonomy bonus when the flight had no
@@ -29,8 +32,8 @@ What a draw holds:
     lost too. This is the one way an earlier turn costs a later one.
   - A mission may be attempted twice (in a plan given with --plan). What the
     second attempt does to the first's score is an input, `second_attempt`:
-    `replaces` (it stands, whatever it scores: the assumed answer to
-    organiser question 21) or `best`.
+    `best` (it counts only if it scores higher: the rules, page 11) or
+    `replaces` (it stands, whatever it scores).
 
 The planner tries every order of the missions over the turns, on the same
 draws, and names the best. The order is the organisers' to set: the best
@@ -52,13 +55,23 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 INPUTS = ROOT / "tools" / "score_model.yaml"
 KINDS = {
-    "count": ("items", "points_each", "p_each"),
+    "route": ("items", "max_points", "points_per_metre", "tolerance_m", "miss_median_m", "miss_p95_m"),
     "range": ("points_slowest", "points_fastest", "rank_low", "rank_high"),
-    "list": ("items", "points_each", "p_each", "p_wrong", "wrong_penalty"),
+    "list": ("items", "max_points", "p_each", "p_wrong", "wrong_penalty", "unlisted_penalty"),
     "distance": ("max_points", "points_per_metre", "miss_median_m", "miss_p95_m", "p_penalty", "penalty"),
 }
 TOP = ("slots", "best_of", "autonomy_bonus", "second_attempt", "p_no_human_input", "p_flight_lost", "missions", "plans")
-SECOND_ATTEMPTS = ("replaces", "best")  # organiser question 21: what a second attempt at a mission does to the first's score
+SECOND_ATTEMPTS = ("replaces", "best")  # what a second attempt at a mission does to the first's score
+# The rules' numbers, by mission: {the model's name: the judge's setting (sim/judge/score.py)}.
+RULES = {
+    "waypoint_navigation": {"max_points": "max_points", "points_per_metre": "points_per_metre", "tolerance_m": "tolerance_m"},
+    "time_trial": {"points_slowest": "points_slowest", "points_fastest": "points_fastest"},
+    "localisation": {"max_points": "max_points", "wrong_penalty": "wrong_id_penalty", "unlisted_penalty": "both_wrong_penalty"},
+    "drop": {"max_points": "max_points", "points_per_metre": "points_per_metre", "penalty": "low_release_penalty"},
+    # Released from too high these two score nothing: the penalty is the whole score.
+    "delivery": {"max_points": "max_points", "points_per_metre": "points_per_metre", "penalty": "max_points"},
+    "recovery": {"max_points": "max_points", "points_per_metre": "points_per_metre", "penalty": "max_points"},
+}
 MAX_ATTEMPTS = 2
 Plan = List[List[str]]
 
@@ -74,7 +87,29 @@ def load_inputs(path=INPUTS) -> Dict[str, Any]:
         data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as problem:
         raise ModelError(f"{path}: {problem}") from problem
-    return check_inputs(data, str(path))
+    return check_inputs(with_rules(data, str(path)), str(path))
+
+
+def with_rules(data: Any, where: str = "inputs") -> Any:
+    """The inputs with the rules' numbers put in from the judge's settings. An input that has one of its own is refused: there is one copy."""
+    sim = str(ROOT / "sim")
+    if sim not in sys.path:
+        sys.path.append(sim)
+    from judge.score import default_settings
+
+    if not isinstance(data, dict) or not isinstance(data.get("missions"), dict):
+        return data  # check_inputs says what is wrong with it
+    if "autonomy_bonus" in data:
+        raise ModelError(f"{where}: autonomy_bonus is the rules' number: it is set in sim/judge/score.py, not here")
+    data["autonomy_bonus"] = float(default_settings("drop")["autonomy_bonus_fraction"])
+    for name, mission in data["missions"].items():
+        for key, setting in (RULES.get(name) or {}).items():
+            if not isinstance(mission, dict):
+                continue
+            if key in mission:
+                raise ModelError(f"{where}: missions.{name}.{key} is the rules' number: it is set in sim/judge/score.py, not here")
+            mission[key] = float(default_settings(name)[setting])
+    return data
 
 
 def _probability(value: Any, what: str) -> float:
@@ -110,7 +145,7 @@ def check_inputs(data: Any, where: str = "inputs") -> Dict[str, Any]:
                     raise ModelError(f"{where}: missions.{name}.bonus is true or false")
             elif key != "kind" and (isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0):
                 raise ModelError(f"{where}: missions.{name}.{key} must be a number of 0 or more, got {value!r}")
-        if kind == "distance" and not 0 < mission["miss_median_m"] <= mission["miss_p95_m"]:
+        if kind in ("distance", "route") and not 0 < mission["miss_median_m"] <= mission["miss_p95_m"]:
             raise ModelError(f"{where}: missions.{name}: miss_median_m must be above 0 and no more than miss_p95_m")
         if kind == "range" and not (mission["points_slowest"] <= mission["points_fastest"] and 0.0 <= mission["rank_low"] <= mission["rank_high"] <= 1.0):
             raise ModelError(f"{where}: missions.{name}: points_slowest to points_fastest, and rank_low to rank_high inside 0 to 1")
@@ -140,6 +175,12 @@ def parse_plan(text: str) -> Plan:
     return [[mission.strip() for mission in flight.split(",") if mission.strip()] for flight in text.split("|")]
 
 
+def _misses(rng, mission: Dict[str, Any], shape: Any) -> np.ndarray:
+    """Misses in metres with the mission's median and 95th percentile (log-normal)."""
+    sigma = (np.log(mission["miss_p95_m"]) - np.log(mission["miss_median_m"])) / 1.6449
+    return np.exp(np.log(mission["miss_median_m"]) + sigma * rng.standard_normal(shape))
+
+
 class Draws:
     """The outcomes of `count` competitions, drawn once: every plan is then judged on the same luck."""
 
@@ -163,18 +204,19 @@ class Draws:
     @staticmethod
     def _points(rng, mission: Dict[str, Any], count: int) -> np.ndarray:
         kind = mission["kind"]
-        if kind == "count":
-            return rng.binomial(int(mission["items"]), mission["p_each"], count) * mission["points_each"]
+        if kind == "route":  # each waypoint's closest approach, drawn by itself
+            beyond = np.maximum(0.0, _misses(rng, mission, (count, int(mission["items"]))) - mission["tolerance_m"])
+            return np.maximum(0.0, mission["max_points"] - mission["points_per_metre"] * beyond.sum(axis=1))
         if kind == "range":
             rank = rng.uniform(mission["rank_low"], mission["rank_high"], count)
             return mission["points_slowest"] + (mission["points_fastest"] - mission["points_slowest"]) * rank
         if kind == "list":
             right = rng.binomial(int(mission["items"]), mission["p_each"], count)
             wrong = rng.binomial(int(mission["items"]) - right, mission["p_wrong"])
-            return np.maximum(0.0, right * mission["points_each"] - wrong * mission["wrong_penalty"])
-        # distance: a miss with the given median and 95th percentile (log-normal), and the rules' penalty now and then
-        sigma = (np.log(mission["miss_p95_m"]) - np.log(mission["miss_median_m"])) / 1.6449
-        miss = np.exp(np.log(mission["miss_median_m"]) + sigma * rng.standard_normal(count))
+            unlisted = int(mission["items"]) - right - wrong
+            return np.maximum(0.0, mission["max_points"] - wrong * mission["wrong_penalty"] - unlisted * mission["unlisted_penalty"])
+        # distance: the miss, and the rules' penalty now and then
+        miss = _misses(rng, mission, count)
         penalty = np.where(rng.random(count) < mission["p_penalty"], mission["penalty"], 0.0)
         return np.maximum(0.0, mission["max_points"] - mission["points_per_metre"] * miss - penalty)
 

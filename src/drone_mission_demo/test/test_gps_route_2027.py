@@ -295,6 +295,43 @@ def test_a_mode_taken_by_the_pilot_or_a_failsafe_during_auto_is_not_taken_back()
     assert fly(route, context, seconds=10.0) == MissionStatus.SUCCESS and context.modes == asked
 
 
+@pytest.mark.parametrize("upload", ["ok", "refused", "silent"])
+@pytest.mark.parametrize("taken_by", ["RTL", "LOITER", "", "CMODE(99)", None, "AUTO"])
+def test_a_mode_taken_during_the_upload_is_never_answered_with_auto(taken_by, upload):
+    """The upload's answer was followed by an AUTO request whatever the mode was by then: out of a failsafe's RTL too."""
+    flown, context = mission(("time_trial_auto",), mode="circuit_time_trial"), Context(upload=upload)
+    flown.on_enter(context)
+    while context.items is None:
+        assert context.tick(flown.update) in (MissionStatus.RUNNING, MissionStatus.WAITING)
+    route = flown._route_2027
+    context.items = []  # (in somebody else's AUTO the vehicle stays where it is)
+    context.mavros_state.mode = taken_by
+    for _ in range(200):  # 10 s: past every wait of the upload
+        assert context.tick(flown.update) in (MissionStatus.RUNNING, MissionStatus.SUCCESS)
+    assert context.modes == [], f"asked for {context.modes} with the mode {taken_by!r}"
+    assert context.setpoint is None and context.setpoints == [] and route.state == route_module.AUTO_PAUSED
+    assert any("commands nothing" in line for line in context.warnings)
+    # GUIDED back: the route is flown, in GUIDED, and no mode is asked for.
+    context.mavros_state.mode = "GUIDED"
+    assert fly(flown, context) == MissionStatus.SUCCESS
+    flown.on_exit(context)
+    assert context.modes == [] and route.flown_by == "GUIDED" and route.reached == ["wp1", "wp2", "wp3", "wp4"]
+
+
+def test_a_mode_taken_and_given_back_before_the_upload_is_answered_does_not_cost_the_auto_flight():
+    flown, route, context = started(("time_trial_auto",), Context(upload="silent"), mode="circuit_time_trial")
+    answers = []
+    context.upload_mission = lambda items, done_callback=None: (setattr(context, "items", list(items)), answers.append(done_callback))
+    while not answers:
+        context.tick(route.update)
+    for mode_name in ("LOITER", "GUIDED"):
+        context.mavros_state.mode = mode_name
+        context.tick(route.update)
+        assert context.modes == []  # not answered yet
+    answers[0](SimpleNamespace(result=lambda: SimpleNamespace(success=True)))
+    assert fly(route, context) == MissionStatus.SUCCESS and route.flown_by == "AUTO" and context.modes == ["AUTO", "GUIDED"]
+
+
 def test_guided_is_asked_for_only_out_of_our_own_auto_and_three_times_at_most():
     class Sticky(Context):
         def request_mode_change(self, mode_name, done_callback=None):

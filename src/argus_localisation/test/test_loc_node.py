@@ -742,6 +742,38 @@ def test_the_digit_reader_is_behind_its_flag_and_reads_the_markers_the_detector_
     assert alone.runtime is not None and alone.runtime.pipeline.digit_reader is None and "needs features.digit_reader" in alone.logger.error.call_args[0][0]
 
 
+@pytest.mark.parametrize("digit, heading", [(6, 25.0), (6, 205.0), (9, 25.0), (9, 205.0)])
+def test_the_nodes_reader_tells_a_six_from_a_nine_on_the_rules_marker(ros, tmp_path, digit, heading):
+    """The rules' marker has its digit in the right-hand white triangle, and the reader the node makes looks for
+    it there: a 6 and a 9, each lying either way round in the frame, are read from one crop. Flags on."""
+    sys.path.insert(0, str(SRC.parent / "tools"))
+    import synth_targets
+
+    with_vision_msgs(ros)
+    options = synth_targets.RenderOptions(width=1280, height=720, mpp=0.0045, rotation_deg=heading, background="noise", supersample=2)
+    picture, _drawn = synth_targets.render(synth_targets.SurveyMarker(digit=digit), options, seed=3)
+
+    class Boxer(Model):
+        def __call__(self, image, conf, verbose):
+            box = types.SimpleNamespace(xyxy=[[640.0 - 95.0, 360.0 - 95.0, 640.0 + 95.0, 360.0 + 95.0]], conf=[0.9], cls=[0])
+            return [types.SimpleNamespace(boxes=[box])]
+
+    file = tmp_path / "yolo.engine"
+    file.write_bytes(b"stand-in")
+    ros.setitem(sys.modules, "ultralytics", types.SimpleNamespace(YOLO=lambda path, task: Boxer()))
+    settings = {"camera_mode": "sim_survey", "airframe": "sim_iris_downcam", "detector": "engine", "engine_path": str(file), "sim_only": True, "use_sim_time": True}
+    node = node_with(ros, **{**settings, "features.loc_node": True, "start_enabled": True, "features.digit_reader": True, "features.template_digit_classifier": True})
+    for index in range(-30, 10):
+        node.subscriptions[POSE_TOPIC](pose(T0 + index * 33_000_000))
+    message = image(T0)
+    message.data = picture.tobytes()
+    node.subscriptions[IMAGE_TOPIC](message)
+    assert node.runtime.pipeline.digit_reader.layout.name == "rules_2027" and node.runtime.pipeline.digit_reader.layout.side_cue
+    result = node.runtime.step()
+    assert [reading.digit for reading in result.readings] == [digit] and result.readings[0].reason == ""
+    assert node.runtime.status()["digits"]["read"] == 1 and node.runtime.status()["digits"]["abstained"] == 0
+
+
 def test_a_digit_reader_that_cannot_start_does_not_take_the_detections_with_it(ros, tmp_path):
     """The flight-safety review: the reader is extra to the boxes and the tracks. With no model to load the node
     says so and runs without it; a digit setting of the wrong kind stops nothing while the reader's flag is off."""
@@ -938,7 +970,6 @@ def test_the_judges_list_is_behind_its_flag_and_is_written_as_the_tracks_get_the
     _id, latitude, longitude = rows[1].split(",")
     assert latlon_to_local_enu(float(latitude), float(longitude), home[0], home[1], 0.0, 0.0) == pytest.approx((track.position_enu.x, track.position_enu.y), abs=0.05)
     assert (folder / "judges_list.kml").exists() and (folder / "judges_list.png").exists()
-    # The count went to the ground station as it changed: found and unread, then read.
     # The count goes to the ground station when it changes, and no more often than every two seconds: the first at
     # once, the next (0.2 s later here) when the period is up, by the status timer.
     texts = lambda made: [(message.severity, message.text) for message in made.publishers["/mavros/statustext/send"].sent]  # noqa: E731
@@ -949,14 +980,25 @@ def test_the_judges_list_is_behind_its_flag_and_is_written_as_the_tracks_get_the
     assert texts(node) == [(6, "LOC list: 0 markers"), (6, "LOC list: 1 marker")] and (listed["statustexts"], listed["statustext_error"], listed["kept_earlier"]) == (2, "", "")
     status_of(node)
     assert len(texts(node)) == 2  # nothing new to say
-    assert (listed["rows"], listed["unread"], listed["error"], listed["file"]) == (1, 0, "", str(folder / "judges_list.csv")) and listed["written"] >= 1 and listed["origin_fixes"] == 16
-    # With no GPS fix there is no latitude to give: the marker is found, unread, and the list has its header alone.
+    logged = lambda made: [call.args[0] for call in made.logger.info.call_args_list]  # noqa: E731
+    assert "localisation: LOC list: 1 marker (every digit read)" in logged(node)  # the line the survey_list scenario holds its flight to
+    assert (listed["rows"], listed["guessed"], listed["unplaced"], listed["error"], listed["file"]) == (1, 0, 0, "", str(folder / "judges_list.csv")) and listed["written"] >= 1 and listed["origin_fixes"] == 16
+    # With no GPS fix there is no latitude to give: the marker is found, not placed, and the list has its header alone.
     blind = fly(fixes=False, **everything, **{"features.judges_list": True, "judges_list_dir": str(tmp_path / "blind")})
     blind._list_writer.stop(wait_s=5.0)
-    assert (tmp_path / "blind" / "judges_list.csv").read_text() == "ID,Latitude,Longitude\n" and status_of(blind)["list"]["unread"] == 1
+    assert (tmp_path / "blind" / "judges_list.csv").read_text() == "ID,Latitude,Longitude\n" and status_of(blind)["list"]["unplaced"] == 1
     RecordingNode.now_ns += 3 * S
     status_of(blind)
-    assert blind.publishers["/mavros/statustext/send"].sent[-1].text == "LOC list: 0 markers, 1 more unread"
+    assert blind.publishers["/mavros/statustext/send"].sent[-1].text == "LOC list: 0 markers, 1 not placed"
+    # A marker whose digit is not read is on the list with a guess, and said to be one; its track stays unread, which is what the re-visits go by.
+    unsure = fly(**{"features.marker_tracker": True, "features.judges_list": True, "judges_list_dir": str(tmp_path / "unsure")})
+    unsure._list_writer.stop(wait_s=5.0)
+    guessed = (tmp_path / "unsure" / "judges_list.csv").read_text().splitlines()
+    assert len(guessed) == 2 and guessed[1].startswith("0,") and unsure.publishers["/loc/tracks"].sent[-1].tracks[0].digit == -1
+    RecordingNode.now_ns += 3 * S
+    assert (status_of(unsure)["list"]["rows"], status_of(unsure)["list"]["guessed"]) == (1, 1)
+    assert unsure.publishers["/mavros/statustext/send"].sent[-1].text == "LOC list: 1 marker, guessed 0"
+    assert "localisation: LOC list: 1 marker, guessed 0" in logged(unsure) and not any("every digit read" in line for line in logged(unsure))
     # Stopping the pipeline writes the list as it finally stands.
     closing = fly(frames=3, **everything, **{"features.judges_list": True, "judges_list_dir": str(tmp_path / "closing")})
     set_enabled(closing, False)

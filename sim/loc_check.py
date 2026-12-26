@@ -234,7 +234,7 @@ def build_report(
         "problems": problems,
         "tracks": track_verdict,
         "digits": last.get("digits"),  # the reader's counts and the vote's, as the node last gave them; None with the reader off
-        "list": last.get("list"),  # the judges' list's rows, unread markers and writes; None with the list off
+        "list": last.get("list"),  # the judges' list's rows, guessed digits, markers with no place and writes; None with the list off
         "track_positions": last.get("track_positions"),
         "started": started,
         "stopped": stopped,
