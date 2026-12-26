@@ -222,6 +222,7 @@ else
     run_test "" tools/test/test_training_convert.py
     run_test "" tools/test/test_training_run.py
     run_test "" tools/test/test_training_registry.py
+    run_test "" tools/test/test_training_eval.py
     run_test scripts scripts/test/test_pr_checks_tuning.py
     run_test "" sim/test/test_sim_camera.py
     run_test "" sim/test/test_orientation_check.py
