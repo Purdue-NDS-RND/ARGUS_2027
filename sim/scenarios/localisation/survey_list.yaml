@@ -61,5 +61,5 @@ expect_log:
   - "localisation pipeline started"
   - "survey finished: 3 of 3 tracks flown"
   - "localisation pipeline stopped after"
-  - "LOC list: 3 markers"
+  - "LOC list: 3 markers (every digit read)"  # a guessed digit makes a row too, and is not what this flight is to show
 wind: {level: calm}

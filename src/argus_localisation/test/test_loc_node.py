@@ -970,7 +970,6 @@ def test_the_judges_list_is_behind_its_flag_and_is_written_as_the_tracks_get_the
     _id, latitude, longitude = rows[1].split(",")
     assert latlon_to_local_enu(float(latitude), float(longitude), home[0], home[1], 0.0, 0.0) == pytest.approx((track.position_enu.x, track.position_enu.y), abs=0.05)
     assert (folder / "judges_list.kml").exists() and (folder / "judges_list.png").exists()
-    # The count went to the ground station as it changed: found and unread, then read.
     # The count goes to the ground station when it changes, and no more often than every two seconds: the first at
     # once, the next (0.2 s later here) when the period is up, by the status timer.
     texts = lambda made: [(message.severity, message.text) for message in made.publishers["/mavros/statustext/send"].sent]  # noqa: E731
@@ -981,14 +980,25 @@ def test_the_judges_list_is_behind_its_flag_and_is_written_as_the_tracks_get_the
     assert texts(node) == [(6, "LOC list: 0 markers"), (6, "LOC list: 1 marker")] and (listed["statustexts"], listed["statustext_error"], listed["kept_earlier"]) == (2, "", "")
     status_of(node)
     assert len(texts(node)) == 2  # nothing new to say
-    assert (listed["rows"], listed["unread"], listed["error"], listed["file"]) == (1, 0, "", str(folder / "judges_list.csv")) and listed["written"] >= 1 and listed["origin_fixes"] == 16
-    # With no GPS fix there is no latitude to give: the marker is found, unread, and the list has its header alone.
+    logged = lambda made: [call.args[0] for call in made.logger.info.call_args_list]  # noqa: E731
+    assert "localisation: LOC list: 1 marker (every digit read)" in logged(node)  # the line the survey_list scenario holds its flight to
+    assert (listed["rows"], listed["guessed"], listed["unplaced"], listed["error"], listed["file"]) == (1, 0, 0, "", str(folder / "judges_list.csv")) and listed["written"] >= 1 and listed["origin_fixes"] == 16
+    # With no GPS fix there is no latitude to give: the marker is found, not placed, and the list has its header alone.
     blind = fly(fixes=False, **everything, **{"features.judges_list": True, "judges_list_dir": str(tmp_path / "blind")})
     blind._list_writer.stop(wait_s=5.0)
-    assert (tmp_path / "blind" / "judges_list.csv").read_text() == "ID,Latitude,Longitude\n" and status_of(blind)["list"]["unread"] == 1
+    assert (tmp_path / "blind" / "judges_list.csv").read_text() == "ID,Latitude,Longitude\n" and status_of(blind)["list"]["unplaced"] == 1
     RecordingNode.now_ns += 3 * S
     status_of(blind)
-    assert blind.publishers["/mavros/statustext/send"].sent[-1].text == "LOC list: 0 markers, 1 more unread"
+    assert blind.publishers["/mavros/statustext/send"].sent[-1].text == "LOC list: 0 markers, 1 not placed"
+    # A marker whose digit is not read is on the list with a guess, and said to be one; its track stays unread, which is what the re-visits go by.
+    unsure = fly(**{"features.marker_tracker": True, "features.judges_list": True, "judges_list_dir": str(tmp_path / "unsure")})
+    unsure._list_writer.stop(wait_s=5.0)
+    guessed = (tmp_path / "unsure" / "judges_list.csv").read_text().splitlines()
+    assert len(guessed) == 2 and guessed[1].startswith("0,") and unsure.publishers["/loc/tracks"].sent[-1].tracks[0].digit == -1
+    RecordingNode.now_ns += 3 * S
+    assert (status_of(unsure)["list"]["rows"], status_of(unsure)["list"]["guessed"]) == (1, 1)
+    assert unsure.publishers["/mavros/statustext/send"].sent[-1].text == "LOC list: 1 marker, guessed 0"
+    assert "localisation: LOC list: 1 marker, guessed 0" in logged(unsure) and not any("every digit read" in line for line in logged(unsure))
     # Stopping the pipeline writes the list as it finally stands.
     closing = fly(frames=3, **everything, **{"features.judges_list": True, "judges_list_dir": str(tmp_path / "closing")})
     set_enabled(closing, False)
