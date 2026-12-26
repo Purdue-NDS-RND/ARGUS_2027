@@ -2,6 +2,8 @@
 
 Flags: `features.digit_reader`, and `features.template_digit_classifier` for the stand-in classifier (both node flags of `loc_node`, default false) · Status: PARTIAL · Commits: `git log --oneline --grep '^LOC-6:' platform/build-2027`
 
+**26 December 2026:** the 2027 marker in this note, with its digit on the X, was wrong. The rules (Rev 1, page 15) put the digit in the right-hand white triangle, underlined, and the reader's default layout is now that one (`rules_2027`). The old layout is kept as `centred_2027`. Gate G4 passes with it: `docs/results/2026-12-26-gate-G4-rules-marker.md`.
+
 ## What it solves
 
 The detector says where a marker is, not which one. With the flag on, each `marker` crop the pipeline cuts goes to a digit, or to no answer with the reason. A wrong ID costs points and an unread marker is seen again, so the reader would sooner not answer.
