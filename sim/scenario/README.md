@@ -42,7 +42,7 @@ Objects have a `name`, a `kind` and a place: `at: {east_m, north_m}`, `at: {rand
 | Kind | Settings | Model |
 | --- | --- | --- |
 | `bullseye` | `size_m` 5.0, `rings` 8 | The 2026 red and white target |
-| `marker` | `digit` 0 to 9, `size_m` 0.6; no digit makes a 1.2 m boundary marker | Black and white X with the digit centred |
+| `marker` | `digit` 0 to 9, `size_m` 0.6; no digit makes a 1.2 m boundary marker | Black and white X, the digit in the right-hand white triangle, underlined |
 | `x_mat` | `size_m` 5.0, `arm_width_m` 0.5 | Green X on a white mat |
 | `bucket` | `mass_kg` 1.5, `diameter_m` 0.19, `height_m` 0.20 | Dynamic, with an upright handle |
 | `payload` | `mass_kg` 0.5, `size_m` [x, y, z] | Dynamic box |

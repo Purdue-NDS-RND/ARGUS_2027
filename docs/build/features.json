@@ -11,9 +11,9 @@
       "land": "L01",
       "proven_in": "Unit",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest sim/test/test_judge.py sim/test/test_judge_cli.py -> 84 passed; CHECK_STRICT=1 scripts/check.sh -> OK; spec-auditor COMPLETE (round 2); no sim run needed (Unit). SIM-07 owes the recorder that writes trace.jsonl",
       "blocked_reason": ""
     },
     {
@@ -26,9 +26,9 @@
       "land": "L01",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest sim/test/test_site.py test_fence_upload.py test_fence_check.py -> pass; check.sh -> OK; live: SITE=apollo_xi sim/run_sim.sh READY with fence uploaded, sim/fence_check.py PASS x3; scored from true positions by sim/run_scenarios.sh geofence/breach -> OK, response 0.02 s before the true crossing, 1.07 m outside (docs/results/2026-11-15-site-fence.md, 2026-11-15-scenario-runner.md). Deviation: in GUIDED the waypoint 20 m outside is refused, limits met on a velocity breach, AUTO untested. Owed: site coordinates are placeholders (person step)",
       "blocked_reason": ""
     },
     {
@@ -43,9 +43,9 @@
       "land": "L01",
       "proven_in": "Unit, Sim",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest sim/test/test_scenario.py test_target_placement.py test_site.py -> 101 passed; src/drone_utils/test/test_sdf_objects.py -> 23 passed; check.sh -> OK; spec-auditor COMPLETE (round 2). Sim, hand-started: RUN_DIR=sim/.state/runs/delivery-clutter-s1-off sim/run_sim.sh -> READY, all 11 objects in the world, the 2026 delivery mission flew the generated sequence to 'Mission sequence complete'. Owed: the scored, unattended scenario run via SIM-07",
       "blocked_reason": ""
     },
     {
@@ -61,9 +61,9 @@
       "land": "L02",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest sim/test/test_runner.py test_scenario.py test_judge.py test_judge_cli.py -> 212 passed; check.sh -> OK; spec-auditor COMPLETE (round 2). Sim: sim/run_scenarios.sh smoke x3 in a row -> OK, 0.02/0.03/0.02 m, exit 0 each; geofence/breach -> OK; docs/results/2026-11-15-scenario-runner.md. Owed: live injector run (SIM-03, SIM-04), judges'-list capture with a real mission (localisation lane), contact events (SIM-06)",
       "blocked_reason": ""
     },
     {
@@ -79,9 +79,9 @@
       "land": "L02",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest sim/test/test_gates.py test_runner.py -> 122 passed; check.sh -> OK; spec-auditor COMPLETE (round 2). Sim: trial sim/run_scenarios.sh G0 -> 5 of 5 OK, 0.015 to 0.045 m, gate.py check G0 -> PASS; the recorded G0 run is the /gate step. Owed by the lanes: scenarios for G1 to G6, judges for details.hold_error_p95_m and details.ended_safely, contact events for G3 (SIM-06)",
       "blocked_reason": ""
     },
     {
@@ -96,9 +96,9 @@
       "land": "L02",
       "proven_in": "Unit",
       "note": "Wave 0 builds tier A only. Tier B to D scripts may be written, but the nightly machine and its token are person steps",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest scripts/test/test_secret_scan.py test_check_coverage.py sim/test/test_nightly.py -> 56 passed; check.sh -> OK (it now runs scripts/secret_scan.py); spec-auditor round 2: nothing left for the session. Built: secret scan, test-registration and sim-coverage guard, sim/nightly.sh, tier docs. Left, lead: edit scripts/pr_checks.py so sim/ counts as code (wave-0 'CI requires tests for sim/' not met until then) and fold the secret rule into the hygiene gate and pre-commit hook; nightly machine, issues-only token, pinned issue and timer (after wave 0 lands on main); tier C line in the PR template; an owner for tier D. Left, later features: tier A tests for wind, GPS, payload bridge, replay core, dataset tools",
       "blocked_reason": ""
     },
     {
@@ -111,9 +111,9 @@
       "land": "L03",
       "proven_in": "Unit",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest src/drone_mission_core/test/test_feature_plumbing.py test_feature_flag_rules.py -> 186 passed; test_executor_feature_overrides.py + tools/test/test_flag_profile.py -> pass; check.sh -> OK; spec-auditor COMPLETE (round 2); flight-guardian CONCERNS, no blocker (2 rounds). ROS 2 Humble: all 12 executor launch files start with no argument and with an override (sim/.state/fnd08_launch_all.log, quoted in the notes); sim smoke flags off -> OK 0.07 m. Owed: node flags and profile-by-name are PLT-07's",
       "blocked_reason": ""
     },
     {
@@ -126,9 +126,9 @@
       "land": "L03",
       "proven_in": "Unit",
       "note": "",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest src/drone_mission_core/test/test_safety_limits.py -> 47 passed; test_executor_feature_overrides.py -> 13 passed; check.sh -> OK; real ROS: low drop height loads with the flag off, refused with enforce_safety_limits on (quoted in the notes); sim smoke flags off -> OK 0.01 m; spec-auditor: PARTIAL is right, nothing left for the session; flight-guardian CONCERNS, no blocker (2 rounds). Left, lead: edit F5 in .claude/agents/flight-guardian.md to reference safety_limits.py (the spec's second bullet); confirm GEOFENCE_MARGIN_M 5.0 and the phase speed caps; put enforce_safety_limits into a flight profile (until then no sequence is checked at start-up). Left, CEN-04, LOC-1, REC-4: import the limits; add survey and recovery heights to check_mission",
       "blocked_reason": ""
     },
     {
@@ -141,9 +141,9 @@
       "land": "L03",
       "proven_in": "Unit",
       "note": "Spec in FEATURES.md, section SETUP-1. Later features may add fields; record that under Decisions, it is not a stop",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest src/argus_interfaces/test/test_interface_files.py -> 12 passed; check.sh -> OK; spec-auditor COMPLETE (round 1); built in the ROS 2 Humble sim image: 7 packages finished, ros2 interface list shows the four types (sim/.state/setup1_build.log); sim smoke with the package in the workspace -> OK 0.08 m. Owed: first users LOC-5, LOC-7, PLT-05 (may add fields)",
       "blocked_reason": ""
     },
     {
@@ -156,9 +156,9 @@
       "land": "L04",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 scripts/check.sh -> OK (test_time_health 42, test_time_guard_missions 32, test_executor_time_health 4, test_detection_stamp 6, sim/test_time_base). Sim: sim/run_scenarios.sh delivery/time_base --variants on on PLT-06's direct MAVROS link, four flights: pose stamps 4.6 / 5.4 / 4.4 / 4.6 ms from the sim clock at p95 against 20 ms, every node on sim time, last flight OK at 0.02 m (on the MAVProxy link it was 16.0 / 23.0 / 23.9 ms). docs/results/2026-11-17-time-base.md and 2026-11-17-mavros-rates.md. Not flown: the guard with its flag on to a completed delivery; in the sim it trips on frame age (250 to 282 ms against 250 ms), owed to FND-01 and PLT-03, which add the flag to delivery/time_base. Lead: bench check before the guard goes into a flight profile (Needs a person)",
       "blocked_reason": ""
     },
     {
@@ -173,9 +173,9 @@
       "land": "L04",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 scripts/check.sh -> OK (test_stream_keeper 51, test_actuation_states 5, test_rate_check 7). Sim: sim/run_scenarios.sh delivery/time_base --variants on -> OK, 0.06 m; median rates pose 30.2, attitude 50.0, rangefinder 20.0, global position 20.0, landed state 2.0 Hz (GPS, battery, sys status above what was asked); pose stamps 4.3 ms from the sim clock at p95; no MAVROS timeouts; 12 plugins. Keeper since 18 Nov: asks once on connection, then only after a reboot or a measured rate drop, never in a release or actuation state: 10 requests in the flight, quiet through takeoff, final column and release. docs/results/2026-11-17-mavros-rates.md. Left for the lead (bench, Needs a person): reboot the flight controller and see the keeper detect it; check the aircraft firmware accepts all eight rates; run a real release with the keeper on and read its quiet lines. Left for the session: PLT-07 starts the keeper on the aircraft",
       "blocked_reason": ""
     },
     {
@@ -188,9 +188,9 @@
       "land": "L05",
       "proven_in": "Sim, Bench",
       "note": "Build FND-01 straight after this; they share the capture-clock code",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 scripts/check.sh -> OK (test_argus_camera 70). Sim container: argus_camera node relays the sim camera (22 to 26 Hz, 1 ms added, K matches Gazebo) with the 2026 detector on its topic; test pattern at 720p published at 60.0 frames a second; 2026 aliases incl. /camera/image/compressed at 30 Hz with the 2026 detector reading it; both guards fire. docs/results/2026-11-17-argus-camera.md. Left for the lead (bench, Needs a person): camera_bench on the Jetson for imx519_720p60 and imx519_4k and for the OV9782; calibrate 720p60 and the OV9782; name the 12 MP spare; measure the camera mount, image direction and payload offset for robot.yaml. Left for the session: FND-01 capture time; SIM-05 routes the sim's missions through the node",
       "blocked_reason": ""
     },
     {
@@ -205,9 +205,9 @@
       "land": "L05",
       "proven_in": "Sim, Bench",
       "note": "PLT-05 supplies the measured camera offset later (default 0 until then). Overlaps teammate issue #4: check main and open PRs first",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 scripts/check.sh -> OK (test_capture_clock 30, test_detection_stamp 7, sim/test_time_base 59). Sim: sim/run_scenarios.sh delivery/time_base --variants on, two flights OK (0.03 and 0.06 m): frame stamps 2.0 and 3.0 ms from the sim clock at p95 against one frame period (33.3 ms); 2002 of 2003 and 1953 of 1954 detections carry a frame's stamp. docs/results/2026-11-18-capture-time.md. Left for the lead (bench, Needs a person): install python3-gi on the Jetson and run camera_bench with --csi-backend gstreamer; the LED probe (PLT-05) for capture_offset_s and the 5 ms residual line. Left for the session: PLT-07 makes argus_camera the driver on the aircraft",
       "blocked_reason": ""
     },
     {
@@ -222,9 +222,9 @@
       "land": "L05",
       "proven_in": "Unit",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 scripts/check.sh -> OK (test_detection_contract 19: round trip, 1280 to 4K scaling; test_contract_output 10; test_contract_node 9: the real TargetCV and LegacyAdapter classes with the flag off and on). Sim, flag on, two flights of a scratch scenario (delivery/time_base plus features.detection_contract): OK at 0.06 and 0.04 m; 1944 and 1972 contract messages, none refused by decode, all with a camera frame's stamp; the adapter's point equal to the 2026 topic's for every one. docs/results/2026-11-18-detection-contract.md",
       "blocked_reason": ""
     },
     {
@@ -239,9 +239,9 @@
       "land": "L06",
       "proven_in": "Unit",
       "note": "Overlaps teammate issue #4: check main and open PRs first",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 scripts/check.sh -> OK; test_pose_buffer.py 21 passed (1 m/s and 30 deg/s rebuilt to under 1 cm and 0.2 deg at 30, 20 and 10 Hz; gap, extrapolation, clock-step and no-fallback cases); test_executor_pose_buffer.py 4 passed (real executor class: flag off no buffer and no extra subscription, flag on fed from MAVROS). Unit level, as the row asks. Nothing reads the buffer until FND-05 and FND-07",
       "blocked_reason": ""
     },
     {
@@ -257,9 +257,9 @@
       "land": "L06",
       "proven_in": "Unit, Sim",
       "note": "New module beside tracking_projection.py, which stays unchanged for the flags-off path. Overlaps teammate issue #4",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 scripts/check.sh -> OK (test_projection_v2 28: nadir pixel under the lens after the lever arm, round trip under 1 cm, Jacobian against a numerical derivative; test_frame_projection 18; test_frame_time_missions 16, the real drop and delivery missions with the flag off and on; vision_pipeline tests 12, the real logger node; sim/test_projection_check 10). Sim: sim/run_scenarios.sh delivery/frame_time --variants on, three flights OK (0.06, 0.04, 0.05 m at touchdown); projected bullseye against the truth at 15 m: p95 0.22, 0.22 and 0.25 m against 0.3 m. docs/results/2026-11-18-projection-v2.md. For the lead before it can be turned on for the aircraft: measure the mount (robot.yaml verified), name camera_mode and airframe in the aircraft sequences (Needs a person)",
       "blocked_reason": ""
     },
     {
@@ -275,9 +275,9 @@
       "land": "L07",
       "proven_in": "Unit, Sim",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 PR_TITLE=local PR_BODY=local scripts/check.sh -> OK (85 new tests); sim/run_scenarios.sh delivery/estimator --seeds 1 --variants on -> OK three times, bullseye track p95 0.10 m at 15 m (0.30), 0.02 m at 6 m (0.15), 0.01 m at 2.4 m (0.08) on the committed code; docs/results/2026-11-18-target-estimator.md",
       "blocked_reason": ""
     },
     {
@@ -293,9 +293,9 @@
       "land": "L07",
       "proven_in": "Unit",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 PR_TITLE=local PR_BODY=local scripts/check.sh -> OK; test_target_access.py 15 passed, test_context_target_access.py 8 passed (the real MissionContext on the real executor class, flags on and off); unit level only, nothing calls the new calls until CEN-01",
       "blocked_reason": ""
     },
     {
@@ -310,9 +310,9 @@
       "land": "L08",
       "proven_in": "Unit",
       "note": "",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 PR_TITLE=local PR_BODY=local scripts/check.sh -> OK (55 new tests; core replay byte-identical on a generated bag in CI); on a recorded delivery/estimator flight core.py replays the estimator to within 0.001 m (median) of the flight's own tracks, same bytes twice; check_defs.py 33 of 33 layouts match ROS; docs/results/2026-11-18-replay.md and 2026-11-18-frame-age-by-stage.md. LEFT: MCAP on a real bag (lead rebuilds the sim image: no MCAP plugin in it); servo outputs (SIM-06); flow frames, flow and marker metrics (SIM-05, flow lane, LOC-7); frames on disk and a frame player (G7); a recording on the Jetson (lead)",
       "blocked_reason": ""
     },
     {
@@ -327,9 +327,9 @@
       "land": "L08",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 PR_TITLE=local PR_BODY=local scripts/check.sh -> OK (32 new tests); sim/run_scenarios.sh hover/wind_5 -> OK, hover tilt 4.10 deg against atan(F/mg) 4.10 deg in a steady 5 m/s wind (line 20%); delivery/wind_moderate -> OK, 0.04 m; docs/results/2026-11-18-wind.md. A payload dropping in wind is unit-tested only: the sim flight is owed to SIM-06 (release)",
       "blocked_reason": ""
     },
     {
@@ -344,9 +344,9 @@
       "land": "L08",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "python3 -m pytest -q sim/test/test_payload_bridge.py -> 23 passed; sim: drop/release OK 0.17 m, drop/release_wind OK 0.40 m (package 0.57 m downwind), delivery/release (gripper on output 7, bucket standing by) OK 0.19 m, contact 0.31 N s; docs/results/2026-11-18-payload-release.md. Left: the grab flown in the sim (REC-8 hook vehicle, REC-2 mission); the aircraft's gripper and sprayer outputs and PWMs in place of the sim's own (lead, PLT-08, REC-9); servo outputs in the recording via MAVROS rc_io (PLT-08); the delivery impulse limit and judging it (CEN-05); one seed per flight",
       "blocked_reason": ""
     },
     {
@@ -362,9 +362,9 @@
       "land": "L08",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "Survey pass line now MET: sim/run_scenarios.sh hover/survey_camera --seeds 1 --variants off -> OK, 10.0 Hz of frames arriving at a best-effort subscriber (8 needed) with dds_profile: large_frames (sim/config/fastdds_large_frames.xml, a 256 MB shared-memory segment); 4K still: 1.0 Hz arriving of 1.0 made; docs/results/2026-11-20-survey-frames.md. Rangefinder 0.007 m from true height at p95 in a hover (limit 0.1). Left: the flow profile's real-time factor 0.58 on a club laptop (lead); the P1 Gazebo lidar, not built (REC-2); rangefinder is RNGFND1_TYPE 1 because type 100 has no data with the Gazebo backend",
       "blocked_reason": ""
     },
     {
@@ -379,9 +379,9 @@
       "land": "L08",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "python3 -m pytest -q sim/test/test_inject.py -> 18 passed; sim: hover/gps_glitch OK, a 5 m north glitch moved the raw GPS fix 4.998 m north, 0.000 m east, 0.23 s after the command (5 +/- 0.5 m within 1 s); hover/gps_faults OK, noise, satellite count, jamming and dropout each confirmed by the flight controller and seen in the raw fix; names read from the running 4.6.3 SITL (SIM_GPS_GLITCH_X family); docs/results/2026-11-18-gps-faults.md. Not done: a mission reacting to a fault (REC-8); a later ArduPilot's names unchecked",
       "blocked_reason": ""
     },
     {
@@ -394,9 +394,9 @@
       "land": "L09",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "tools/sim_sequence_copies.py --check -> 4 sim copies up to date (the 2026 and the 2027 drop and delivery files); test_sim_sequence_copies.py 31 passed; live_tuning scenarios for all four copies; the 2027 copies flown under CEN-10, docs/results/2026-11-20-sequences-2027.md; the 2026 ones in docs/results/2026-11-20-live-tuning.md",
       "blocked_reason": ""
     },
     {
@@ -409,9 +409,9 @@
       "land": "L09",
       "proven_in": "Sim, Field",
       "note": "Sim part (SITL rangefinder type 100) and the height estimator. The real sensor is a person step",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest test_height_estimator.py -> 23 passed, test_height_check.py + test_height_log.py -> 19 passed; sim/run_scenarios.sh delivery/height_estimator --variants on -> OK, height check PASS (rangefinder heights p95 0.04 m from the truth, 100% in band, 0 above 12.5 m); docs/results/2026-11-20-height-estimator.md. The sim's rangefinder is SITL type 1, not 100 (SIM-05 decision). Left for the lead: buy and fit the TFmini, RNGFND1_TYPE 20 and ORIENT 25, the taped hover (tools/height_log.py --tape 2.4) and the bench check of weak and lost returns (PROGRESS.md, Needs a person)",
       "blocked_reason": ""
     },
     {
@@ -427,9 +427,9 @@
       "land": "L09",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest test_centring_missions.py -> 34 passed; sim/run_scenarios.sh drop/hold_6m, drop/hold_2m, drop/hold_6m_payload, delivery/centring --variants on -> 4 OK: hold error p95 0.024 m at 6 m, 0.018 m at 2 m, payload point 0.019 m (vehicle 0.321 m), delivery 0.01 m; docs/results/2026-11-20-centring.md",
       "blocked_reason": ""
     },
     {
@@ -444,9 +444,9 @@
       "land": "L09",
       "proven_in": "Unit, Sim",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest test_centring_controller.py -> 11 passed, test_cen_loop_sim.py + test_centring_missions.py -> 72 passed; sim/run_scenarios.sh G1 -> 4 OK: hold error p95 0.103 m and 0.100 m in moderate wind (6 m, 2 m), 0.270 m and 0.266 m in strong wind; docs/results/2026-11-20-centring-retune.md",
       "blocked_reason": ""
     },
     {
@@ -461,9 +461,9 @@
       "land": "L10",
       "proven_in": "Sim, Bench",
       "note": "",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest test_ring_fit.py + test_ring_fit_node.py -> 35 passed, test_estimator_feed.py + test_executor_target_estimator.py -> 30 passed, test_ring_fit_try.py -> 5 passed; sim/run_scenarios.sh drop/hold_2m_ring_fit --variants on -> OK, hold error p95 0.200 m, no lost track, rings found in 1100 of 1391 frames; docs/results/2026-11-20-ring-fit.md. Left for the lead: the bench check with the printed target and the Jetson timing (tools/ring_fit_try.py; PROGRESS.md, Needs a person), and the node in the aircraft's launch and params (PLT-07)",
       "blocked_reason": ""
     },
     {
@@ -481,9 +481,9 @@
       "land": "L10",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 scripts/check.sh -> OK; test_drop_release_gates.py 21 passed, test_release_gates.py 6 passed; sim drop/gated (real 0.5 kg package released at 2.55 m on the gates, at rest 0.03 m from the target), drop/gated_track_loss (nothing released, 4 recoveries, FAILURE, sequence continued), drop/gated_timeout (one re-acquisition, last-resort release 0.04 m off), drop/gated_floor (climbed back from 1.90 m, released at 2.29 m): all OK; docs/results/2026-11-20-gated-drop.md; flight-guardian NO FINDINGS (round 2), spec-auditor complete (round 2)",
       "blocked_reason": ""
     },
     {
@@ -500,9 +500,9 @@
       "land": "L10",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 scripts/check.sh -> OK; test_delivery_set_down.py 27 passed, test_set_down.py 18 passed; sim delivery/set_down on (real 0.5 kg package: touch at 0.12 m/s, release 0.8 s after touch, 2.6 s on the ground, 0.010 m from the centre; 2026 variant 0.25 m/s, 2.6 s, 7.5 s, 0.165 m) and delivery/set_down_floor on (hold at the projection floor, 0.033 m): OK; docs/results/2026-11-20-soft-set-down.md; flight-guardian no blocker (round 2), spec-auditor complete (round 2); aircraft: package_height_m, throttle on a real touchdown and the impulse rig are person steps",
       "blocked_reason": ""
     },
     {
@@ -517,9 +517,9 @@
       "land": "L10",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 scripts/check.sh -> OK; test_smart_reacquire.py 18 passed, test_reacquire.py 11 passed; sim drop/reacquire on: four losses at 2.9 m, each looked for at once from 5.9 m above the ground over the last estimate, CONFIRMED again on arriving, then the attempt limit and FAILURE to the policy: OK; docs/results/2026-11-20-smart-reacquire.md; flight-guardian no blocker (one concern for the lead: the survey's 7.62 m), spec-auditor complete (round 2)",
       "blocked_reason": ""
     },
     {
@@ -535,9 +535,9 @@
       "land": "L11",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 scripts/check.sh -> OK; test_sequences_2027.py 9 passed; tools/sim_sequence_copies.py --check -> 4 sim copies up to date; sim drop/live_tuning_2027 on (gated release 0.026 m from the target) and delivery/live_tuning_2027 on (set down 0.029 m from it), eight of ten flags on, live rates and heights: OK; docs/results/2026-11-20-sequences-2027.md; flight-guardian NO FINDINGS (round 2), spec-auditor rows fixed",
       "blocked_reason": ""
     },
     {
@@ -554,9 +554,9 @@
       "land": "L11",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 scripts/check.sh -> OK; sim/test/test_ab.py 11 passed; python3 sim/ab/run_ab.py drop (12 flights): flags off 0.28 m calm / 0.95 m wind, flags on 0.02 m / 0.09 m (largest 0.14 m), no floor violation, PASS with one flags-on wind flight's projection check (0.304 m against 0.30 m) named; the first reading of 'failure' gave FAIL and both readings are under Needs a person; delivery plan flown with one seed (wind failure found, ring fit range widened in the sim, re-flown: delivered 0.40 m off); docs/results/2026-11-20-ab-drop.md, docs/results/2026-11-20-ab-delivery.md; spec-auditor one round, its two points acted on",
       "blocked_reason": ""
     },
     {
@@ -572,9 +572,9 @@
       "land": "L12",
       "proven_in": "Unit, Sim",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest src/drone_mission_core/test/test_survey_height.py -> 24 passed; flown by LOC-3: sim waypoint_navigation/survey_dip (reads 8.0 m: waits, climbs back, all tracks) and survey_abort (reads 7.25 m: ends after its climb) -> OK; docs/results/2026-11-20-survey-height-guard.md. The dip is made in the rangefinder: the sim's cannot see the world",
       "blocked_reason": ""
     },
     {
@@ -587,9 +587,9 @@
       "land": "L12",
       "proven_in": "Unit",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "test_coverage_planner.py 47 passed (30 random polygons, convex and concave, at 30 and 35 ft: each at least 99% of its area in two or more frames; footprint 15.04 x 8.45 m and spacing 11.15 m at 30 ft); CHECK_STRICT=1 scripts/check.sh -> OK; spec-auditor COMPLETE (round 2); flight-guardian no blocker, two concerns left for LOC-3 (the boundary is only checked when given; a re-plan's cost on the Jetson)",
       "blocked_reason": ""
     },
     {
@@ -605,9 +605,9 @@
       "land": "L12",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest src/drone_mission_demo/test/test_search_pattern_mission.py -> 43 passed; test_survey_search.py + test_survey_height.py -> 28 passed; strict check -> OK; sim waypoint_navigation/survey (off,on), survey_dip, survey_abort, survey_budget, seed 1 -> OK; docs/results/2026-11-20-survey-height-guard.md. Open with the lead: /loc/set_enabled in LOC-5's spec, re-planning from boundary markers, the competition sequence's four settings",
       "blocked_reason": ""
     },
     {
@@ -625,9 +625,9 @@
       "land": "L13",
       "proven_in": "Sim, Bench",
       "note": "Owns shrink_for_detector() and the sim-only oracle detector (data hold). Does not wait for PLT-04; the Jetson keeps the 2026 engine path",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest src/argus_localisation/test -> 46 passed; sim/test/test_loc_check.py -> 14 passed; strict check -> OK; sim waypoint_navigation/survey_pipeline seed 1 (off, on) -> OK: 571 frames at 10.0 a second, 0 dropped, 177 of 177 boxes placed, started and stopped by the mission; docs/results/2026-11-20-loc-pipeline.md. Left: Bench (a real engine on the Jetson, 4K frames from the camera's FrameSource, 15 Hz target) is a person's; the 2027 engine waits for PLT-04; the lead to confirm that detector: engine runs an existing engine the 2026 way",
       "blocked_reason": ""
     },
     {
@@ -643,9 +643,9 @@
       "land": "L13",
       "proven_in": "Unit, Sim",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest src/argus_localisation/test -> 69 passed (20 for the tracker); sim/test/test_loc_check.py -> 23 passed; strict check -> OK; sim waypoint_navigation/survey_pipeline seed 1 (off, on) -> OK: 3 listed tracks for 3 markers, the furthest 0.04 m from its marker, the marker outside the corners marked outside; docs/results/2026-11-20-marker-tracker.md",
       "blocked_reason": ""
     },
     {
@@ -660,9 +660,9 @@
       "land": "L13",
       "proven_in": "Unit, Sim",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest src/argus_localisation/test sim/test/test_loc_check.py -> 101 passed (6 in test_final_position.py); strict check -> OK; sim waypoint_navigation/survey_pipeline seed 1 with loc_median_position on -> OK: 3 listed tracks, the furthest 0.02 m from its marker, the node's status says positions are the median; docs/results/2026-11-20-final-position.md (with the error budget)",
       "blocked_reason": ""
     },
     {
@@ -677,9 +677,9 @@
       "land": "L13",
       "proven_in": "Bench",
       "note": "",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest src/argus_localisation/test tools/test/test_frame_log_bench.py -> 96 passed (11 for the policy); strict check -> OK; tools/frame_log_bench.py on the build machine: 170 of 170 4K frames at 17 a second logged, 71 MB a second, 0.7 cores (docs/results/2026-11-20-frame-log-bench.md). Left: Bench on the Orin Nano with the NVMe (megabytes a second, cores, the JPEG library, the logger beside the detector and the executor) is a person's",
       "blocked_reason": ""
     },
     {
@@ -694,9 +694,9 @@
       "land": "L14",
       "proven_in": "Unit, Bench",
       "note": "Overlaps teammate issue #5. Build with the template stand-in classifier; the trained CNN comes after the data hold",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest src/argus_localisation/test/test_digit_reader.py tools/test/test_digit_reader_eval.py -> 44 passed; strict check OK; tools/digit_reader_eval.py --n 1000 --seed 1 -> 782 of 782 answers right, 99.1% of non-6/9 crops answered, 6s and 9s left (docs/results/2026-11-20-digit-reader-synthetic.md). Left: trained ONNX classifier and the field-day pass (data hold, DAT-08), the 6/9 mark (organiser question 8), the Jetson bench: lead and bench",
       "blocked_reason": ""
     },
     {
@@ -712,9 +712,9 @@
       "land": "L14",
       "proven_in": "Unit",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest src/argus_localisation/test -> 149 passed (12 in test_digit_vote.py; node test: a track's digit on /loc/tracks is -1, -1, 7, 7); strict check OK; spec-auditor COMPLETE, flight-guardian NO FINDINGS in round 2",
       "blocked_reason": ""
     },
     {
@@ -730,9 +730,9 @@
       "land": "L14",
       "proven_in": "Unit, Sim",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest src/argus_localisation/test sim/test/test_loc_check.py -> 189 passed; strict check OK; sim/run_scenarios.sh localisation/survey_list --seeds 1 --variants on -> OK, 3.75 points, 3 of 4 markers correct (the fourth outside the area by design), list before landing (docs/results/2026-11-20-judges-list.md)",
       "blocked_reason": ""
     },
     {
@@ -751,9 +751,9 @@
       "land": "L15",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest sim/test/test_scenario.py test_payload_bridge.py test_recovery_check.py test_sensors.py test_runner.py -> 277 passed; strict check OK; sim/run_scenarios.sh recovery/hook_check --seeds 1 --variants on -> OK, rtf 0.91, grab 0.006 m from the handle, bucket lifted 2.17 m, set down 0.004 m from the takeoff point, 19.99 points (docs/results/2026-11-20-recovery-sim.md). Left: runs R1 to R6, flown with the recovery mission (REC-2 with REC-1, REC-3, REC-4, REC-7; REC-5 and REC-6 for R3 to R5); the hook's real numbers from the mechanical team (REC-9)",
       "blocked_reason": ""
     },
     {
@@ -766,9 +766,9 @@
       "land": "L15",
       "proven_in": "Field",
       "note": "Code part only: parameter profile and checker. The mechanism is a person step",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest tools/test/test_fc_param_check.py -> 25 passed; python3 tools/fc_param_check.py docs/fc/recovery.parm -> PASS (22 parameters, 8 rules); strict check OK. Left: the mechanical team's inputs (mechanism, output and PWMs, suspension length, envelope, switch, hover throttle with a load); on the bench, the checker run on the aircraft's dump with --profile (also the check of the parameter numbers on a real ArduCopter 4.6); the baseline it sits on is PLT-08's",
       "blocked_reason": ""
     },
     {
@@ -784,9 +784,9 @@
       "land": "L16",
       "proven_in": "Unit, Sim",
       "note": "Overlaps teammate issue #6: check main and open PRs first",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest test_green_x.py test_recovery_cv_node.py test_green_x_try.py test_recovery_cv_check.py -> 15, 4, 3 and 5 passed; strict check OK; tools/green_x_try.py --n 300 --negatives 200 --seed 1 -> recall 99.7%, 0 false alarms; sim/run_scenarios.sh waypoint_navigation/survey_x_mat --seeds 1 --variants on -> OK, the X in 24 of 24 whole-mat frames (docs/results/2026-11-20-green-x-detector.md). Left: the flow camera's take-over below about 3 m and the hook-to-handle offset (not built; REC-3 needs it or a rule: lead); the centre proven in a hover (REC-2's flight); real pictures and the Jetson's frame time (field, bench)",
       "blocked_reason": ""
     },
     {
@@ -802,9 +802,9 @@
       "land": "L16",
       "proven_in": "Unit, Sim",
       "note": "",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest src/drone_mission_core/test/test_cone_descent.py -> 13 passed; strict check OK. Left: the Sim proof, flown with the recovery mission (REC-2; REC-8 run R1); with REC-1 as built no detection exists below about 3 m, so a descent by this cone ends in LOST about 2 m above the handle until the flow camera's hand-off exists or the lead relaxes the age rules; the capture half-width and the hook's place on the body (mechanical team, REC-9)",
       "blocked_reason": ""
     },
     {
@@ -819,9 +819,9 @@
       "land": "L16",
       "proven_in": "Unit, Sim",
       "note": "Mechanism numbers are parameters until the mechanical team supplies them",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest src/drone_mission_core/test/test_recovery_grip.py -> 15 passed; sim recovery/hook_carry_shaped OK (rtf 0.91, 19.99 points): 14.4 m carried at 2.94 m/s under shaping with 0.012 m of swing after the stop, attach check passed on a throttle ratio of 1.45; docs/results/2026-11-21-recovery-carry.md; strict check OK. Left: the engage, the loss watch and the release guard in a flight, 'not attached -> CENTRE', declaring and reading swing_shaping, the lift by lift_height_m and the recovery heights in check_mission, all with the recovery mission (REC-2; REC-8 run R1); the hook-camera 'bucket stays fixed' input has nothing behind it; the mechanism's numbers, the throttle ratio on the aircraft, the rangefinder's mount beside the hook and the landed state's rate are a person's",
       "blocked_reason": ""
     },
     {
@@ -836,9 +836,9 @@
       "land": "L17",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest src/drone_mission_core/test/test_recovery_return.py -> 15 passed; sim recovery/return_set_down OK (global setpoints to the takeoff, 19.988 points, bucket 0.010 m from the point) and recovery/return_local OK (local setpoints to a published point, 19.969 points, 0.025 m), each set down by the rule, released at 0.65 m of rangefinder height and confirmed; docs/results/2026-11-21-recovery-return.md; strict check OK. Abort changed on 23 Nov by the lead's note (was LAND for the whole sequence): the params files are back to RTL and the mission names LAND from its gripper's first close or with no position; docs/results/2026-11-23-recovery-abort.md. Left: a marker target and homing fixes (REC-7b); a published point with GPS trusted and a flight with GPS really faulted (REC-8's runs, REC-6); the lead to confirm the two points under Decisions and edit the spec's line; the touch height and the set-down's throttle share on the real suspension are a person's",
       "blocked_reason": ""
     },
     {
@@ -856,9 +856,9 @@
       "land": "L17",
       "proven_in": "Unit, Sim",
       "note": "",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest test_recovery_flight.py -> 28 passed, test_package_recovery_mission.py -> 15 passed, test_executor_abort_mode.py -> 8 passed; sim recovery/pickup_oracle OK (19.99 points, bucket 0.01 m from the takeoff point, on the sim's oracle stand-in), recovery/pickup_detector OK (the green X detector as built: three lost descents, retreat, mission FAILURE, abort by RTL, home) and recovery/carrying_fault OK (landed with the bucket on the hook, abort LAND); docs/results/2026-11-22-recovery-mission.md, docs/results/2026-11-23-recovery-abort.md; strict check OK. Abort changed on 23 Nov by the lead's note: RTL while the gripper has never closed and there is a position, LAND otherwise (Decisions; two points for the lead to confirm). Left: a pickup on a real detector (REC-1 sees nothing below about 3 m; the flow-camera hand-off); a live sequence with the aircraft's and the mechanism's numbers; REC-8's runs R1-R6; sim flights of the search, an empty hook, a refused release, swing shaping and the untrusted mode (unit-tested); the five flags with nothing behind them (REC-5, REC-6, REC-7b, the hook camera); a sweep engage",
       "blocked_reason": ""
     },
     {
@@ -871,9 +871,9 @@
       "land": "L18",
       "proven_in": "Sim",
       "note": "Harness is on main (PR #10). Left: per-waypoint timeout and hold, AUTO upload, route optimiser and flying start behind flags. Fly it through sim/run_scenarios.sh, not the club sim",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest test_gps_route.py -> 6 passed, test_gps_route_2027.py -> 21 passed; sim waypoint_navigation/circuit_hold OK (7 of 7 within 0.02 m), waypoint_navigation/circuit_timeout OK (a waypoint held by name, one given up at its timeout), time_trial/circuit_auto OK flown in AUTO in 62.96 s against 71.34 s for the 2026 GUIDED flight, time_trial/circuit_flying OK 63.51 s (flown before the reviews' fixes); docs/results/2026-11-23-gps-missions.md; strict check OK. Left: the lead to allow MAVROS's waypoint plugin on the aircraft (until then time_trial_auto flies GUIDED there); AUTO's fallbacks and the route optimiser not flown in the sim (unit-tested; the judge scores the given order); route_optimiser and flying_start only if the organisers allow them; WPNAV_RADIUS and the end-of-mission behaviour to check on the aircraft",
       "blocked_reason": ""
     },
     {
@@ -886,9 +886,9 @@
       "land": "L19",
       "proven_in": "Bench",
       "note": "Write and unit-test; running it on the Jetson is a person step",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest platform/jetson/test/test_setup.py -> 26 passed (the real script against a fake Jetson: 1 of 8 to 8 of 8, a second run changes nothing, JetPack 6.1 and other boards refused); CHECK_STRICT=1 scripts/check.sh -> OK. Left for the lead (Bench, Needs a person): the run on the real Orin, the values setup.conf marks bench, /dev/argus/pixhawk with the flight controller plugged in, the disk image",
       "blocked_reason": ""
     },
     {
@@ -903,9 +903,9 @@
       "land": "L19",
       "proven_in": "Bench",
       "note": "Write and unit-test; running it on the Jetson is a person step",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest platform/jetson/test/ -> 66 passed (services.sh against the fake Jetson, argus-boot.sh's commands and its wait for the device, clock_sync.py's verdicts); CHECK_STRICT=1 scripts/check.sh -> OK. Left for the lead (Bench, Needs a person): the six bench steps in platform/jetson/README.md, of which the replug of the flight controller is a real unknown; when boot.env goes from the 2026 start-up to the 2027 one",
       "blocked_reason": ""
     },
     {
@@ -920,9 +920,9 @@
       "land": "L19",
       "proven_in": "Bench",
       "note": "Write the probe and its analysis; wiring the LED and running it are person steps",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest: test_latency_probe 21, test_command_delay 13, test_step_probe 22, test_step_probe_mission 17 passed; CHECK_STRICT=1 scripts/check.sh -> OK. Sim (SITL's numbers, not the aircraft's): sim/run_scenarios.sh hover/step_probe --variants on --record -> OK, then sim/replay/command_delay.py -> actuation delay median 79 ms over 12 steps; capture to command p95 102 and 92 ms on two recorded delivery flights (line 150 ms); docs/results/2026-11-23-latency-probe.md. Left for the lead (Needs a person): the LED probe on the bench in each sensor mode and capture_offset_s from it (closes FND-01's 5 ms line); the step probe and a vision flight on the aircraft for its own two numbers",
       "blocked_reason": ""
     },
     {
@@ -935,9 +935,9 @@
       "land": "L20",
       "proven_in": "Sim, Field",
       "note": "Read the 2026 values from the dataflash logs in the repo; mav.parm is not needed to start",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "python3 tools/fc_param_check.py platform/fcu/argus_2027.param --rules baseline -> PASS (29 parameters, 11 rules); pytest test_fc_param_check 52, test_dataflash_params 9, test_failsafe_check 15 passed; CHECK_STRICT=1 scripts/check.sh -> OK. Sim, SITL on the baseline's values: hover/failsafe_radio OK (RTL 1.0 s after the receiver went silent), hover/failsafe_ground_station OK (RTL 4.7 s after its heartbeat stopped counting), hover/failsafe_battery OK (low -> RTL in 10.3 s, critical -> LAND in 10.2 s), the gripper's output at its grab value throughout; docs/results/2026-11-23-fc-baseline-failsafes.md. The fence's flight is SIM-02's geofence/breach. Left for the lead (Field, Needs a person): confirm five working values, load the file on the aircraft, upload the fence from a verified site file, try each failsafe with the safety pilot; mav.parm from the 2026 team; the EKF failsafe is set by parameter only",
       "blocked_reason": ""
     },
     {
@@ -952,9 +952,9 @@
       "land": "L20",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest test_takeover 13, test_actuation_lock 20, test_executor_takeover 13, test_takeoff_cancel 4, test_watchdog_check 10 passed; CHECK_STRICT=1 scripts/check.sh -> OK. Sim (ArduCopter SITL 4.6.3): hover/watchdog OK (LOITER 1.04 s after the setpoints stopped); delivery/watchdog off OK (16.21 points, 0.03 m, the script loaded and silent); delivery/takeover on OK (TAKEOVER at the injected LOITER, no abort, no mode request after it); delivery/actuation_lock on OK (16.53 points, 0.03 m), drop/actuation_lock on OK (17.47 points, 0.03 m), recovery/pickup_locked on OK (19.99 points), each with the lock and the latch on, no refusal and no TAKEOVER; docs/results/2026-11-23-takeover-lock-watchdog.md. For the lead (Needs a person): the watchdog, the latch and the lock on the aircraft; the other missions in the sim with the watchdog before it is loaded",
       "blocked_reason": ""
     },
     {
@@ -970,9 +970,9 @@
       "land": "L20",
       "proven_in": "Sim, Bench",
       "note": "The engine-manifest check waits for DAT-04 (data hold); build the rest",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 scripts/check.sh -> OK (test_preflight.py 63 passed, test_preflight_check.py 11 passed); sim/run_scenarios.sh delivery/preflight --variants on -> OK, GO, 16.21 points; hover/preflight_nogo --variants on -> OK, NO-GO: params, battery; docs/results/2026-11-23-preflight.md. Left: the bench run against the real flight controller, GPS, rangefinder and cameras (lead; steps under Needs a person)",
       "blocked_reason": ""
     },
     {
@@ -987,9 +987,9 @@
       "land": "L21",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 scripts/check.sh -> OK (test_go.py 30, test_bringup.py 29, test_preflight_check.py 23 passed); sim/run_scenarios.sh delivery/go --variants on -> OK, GO, 16.21 points (baseline's); delivery/go_estimator -> OK, flags from the profile reach executor and target_cv; delivery/go_nogo -> OK, NO-GO, exit 1, never armed; docs/results/2026-11-23-go-launcher.md. Left: go on the aircraft's bench with a real grabber, and profiles for the competition's missions (lead)",
       "blocked_reason": ""
     },
     {
@@ -1004,9 +1004,9 @@
       "land": "L21",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 scripts/check.sh -> OK (test_bundle_attempt.py 18, test_dataflash_pull.py 6, test_attempt_check.py 7, test_go.py 32 passed); sim/run_scenarios.sh delivery/attempt --variants on -> OK, bundle COMPLETE, pulled dataflash log identical to SITL's file, bag of 14 topics and no image; docs/results/2026-11-23-attempt-bundle.md. Owed: an MCAP bag (the sim's is sqlite3), frames and a judges' list in a bundle (no survey flown as an attempt), and on the aircraft the recorder beside a flight, the pull over a real link and a real attempt's bundle (lead)",
       "blocked_reason": ""
     },
     {
@@ -1022,9 +1022,9 @@
       "land": "L22",
       "proven_in": "Unit",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 scripts/check.sh -> OK; tools/test/test_field_setup.py 37 passed; python3 tools/field_setup.py field/example_day.yaml --check -> OK, and 15 files written from it, the site file loading with sim/site_file.py; docs/build/notes/OPS-01.md",
       "blocked_reason": ""
     },
     {
@@ -1040,9 +1040,9 @@
       "land": "L22",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 scripts/check.sh -> OK (test_fence_demo.py 17, test_fence_demo_mission.py 17, test_readiness_kit.py 26 passed); sim/run_scenarios.sh geofence/readiness_demo --variants on -> OK, held 1.87 m inside the fence for 37 s, attempt bundle whole, tools/readiness_kit.py READY; the kit's breach reading confirmed on the real log of geofence/breach; docs/results/2026-11-23-readiness-demo.md. Left: the demonstration flown and filmed on the aircraft before 5 May, and what the video must show (open question 18) (lead)",
       "blocked_reason": ""
     },
     {
@@ -1058,9 +1058,9 @@
       "land": "L22",
       "proven_in": "Unit",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 scripts/check.sh -> OK; tools/test/test_post_flight.py 23 passed; python3 tools/post_flight.py on two real sim attempt bundles -> NO HUMAN INPUT FOUND, and the geofence judge fed from the flight controller's log gives 1.88 m held for 37.1 s where the sim's truth gave 1.87 m for 37.2 s; docs/build/notes/OPS-03.md",
       "blocked_reason": ""
     },
     {
@@ -1075,9 +1075,9 @@
       "land": "L23",
       "proven_in": "Unit",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 scripts/check.sh -> OK; tools/test/test_score_model.py 23 passed; python3 tools/score_model.py -> one a flight 34.7, combined 48.7, best plan found 50.4 (20000 draws, seed 1); docs/results/2026-11-23-score-model.md",
       "blocked_reason": ""
     },
     {
@@ -1092,9 +1092,9 @@
       "land": "L23",
       "proven_in": "Unit",
       "note": "",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 scripts/check.sh -> OK; tools/test/test_freeze_check.py 15 passed, platform/jetson/test/test_fallback.py 12 passed (the real script, real git, a fake machine); python3 tools/freeze_check.py -> exit 2, no tag comp-2027-rc1 yet. Left: the tag at the freeze, and fallback.sh --apply and a timed launch on the Jetson (lead)",
       "blocked_reason": ""
     },
     {
@@ -1109,9 +1109,9 @@
       "land": "L23",
       "proven_in": "Unit",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 scripts/check.sh -> OK; tools/test/test_ops_documents.py 8 passed; python3 tools/ops_documents.py --check -> documents: as generated; spec-auditor round 2 COMPLETE. The people's parts are a draft for the lead and safety pilot to read (Needs a person)",
       "blocked_reason": ""
     },
     {
@@ -1156,9 +1156,9 @@
       "land": "CEN-14",
       "proven_in": "Sim, Field",
       "note": "",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 scripts/check.sh -> OK for this feature's tree (tools/test/test_release_confirm.py 10 passed, sim/test/test_attempt_check.py 22 passed); sim: drop/attempt_release OK CONFIRMED, drop/attempt_release_empty OK NOT CONFIRMED, delivery/attempt_release OK CONFIRMED (second flight), delivery/attempt_release_empty OK NOT CONFIRMED; docs/results/2026-11-23-release-confirmation.md. Left: the camera's frame difference (not built, Decisions), the rangefinder evidence in flight, the thresholds with a dummy payload on the aircraft (lead, mechanical team)",
       "blocked_reason": ""
     },
     {
@@ -1174,9 +1174,9 @@
       "land": "LOC-4",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 scripts/check.sh -> OK; test_revisit.py 12 passed, test_search_pattern_mission.py 49 passed; sim/run_scenarios.sh localisation/revisit --variants on -> OK, 10.00 points, 8 of 10 correct, both unread markers hovered over for 3 s (second flight, on the reworked rule); flight-guardian round 2 CONCERNS (no blocker; its one new concern fixed with a unit test after the flight); docs/results/2026-11-23-revisit.md",
       "blocked_reason": ""
     },
     {
@@ -1192,9 +1192,9 @@
       "land": "REC-5",
       "proven_in": "Sim, Field",
       "note": "",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "CHECK_STRICT=1 scripts/check.sh -> OK; sim: recovery/pickup_detector OK 19.99 points, one descent on the real detector with the near field (bucket found down to 0.84 m, 0.9 px median); recovery/flow_odometry FAIL: RMS 0.333 m/s at 5 to 15 m against the spec's 0.15 (0.038 elsewhere); docs/results/2026-11-24-flow-odometry-and-near-field.md. Left: the pass line at height, the OV9782's in-process frames, OPTICAL_FLOW's units and the aircraft's MAVROS plugin, the 2 ms timing, the field replay and its tool (lead); the hook's measured offset and the bucket's colour (mechanical team)",
       "blocked_reason": ""
     },
     {
@@ -1209,9 +1209,9 @@
       "land": "REC-6",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest test_gps_health.py -> 20 passed, test_package_recovery_mission.py -> 23 passed; strict check OK; sim recovery/gps_step on -> OK 19.99 points, a 10 m GPS step found 0.11 s after it was set, source set 1 acknowledged, set 2 not asked for (nothing feeds it); docs/results/2026-11-24-gps-health.md. Left: the switch to set 2 needs optical flow reaching the flight controller (REC-5's units, MAVROS's plugin: the lead); a drift flight (the sim's injector has none), R3's 8 of 10 and the switch before the EKF failsafe are not flown; the estimator's flags are not fed; thirty minutes of a real receiver's data (field)",
       "blocked_reason": ""
     },
     {
@@ -1226,9 +1226,9 @@
       "land": "REC-7b",
       "proven_in": "Sim",
       "note": "Spec is in REC-7's section",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest test_home_finders.py -> 12, test_recovery_cv_node.py -> 7, test_recovery_flight.py -> 38, test_package_recovery_mission.py -> 26 passed; strict check OK; sim recovery/keyframe_homing on -> OK, the takeoff point taken, bucket 0.04 m from the true takeoff point (five of six flights took it); sim recovery/marker_homing on -> FAIL on the committed rule: the tag is read in almost no frame on the way back and no place is taken (one flight under a first, blocked rule set the bucket down 0.06 m from the marker against 1.49 m without the flags); docs/results/2026-11-24-visual-homing.md. Left: the marker in the sim on the committed rule (look at the camera's frames on the approach), real ground and camera, the organisers' word on placing a marker, the lead's decisions on the 8 s hold and the two new contract classes",
       "blocked_reason": ""
     },
     {
@@ -1243,9 +1243,9 @@
       "land": "LOC-12",
       "proven_in": "Bench",
       "note": "",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest test_second_pass.py -> 10, test_second_pass_tool.py -> 6, test_loc_node.py -> 34 passed; strict check OK; tools/second_pass.py --time-only on 30 made-up 4K frames -> 16 ms a frame to read and tile, 16 tiles; docs/results/2026-11-24-second-pass.md. Left (bench, a person): the pass on the aircraft's computer on a real survey with an engine, inside 900 s; the organisers' ruling on processing after landing",
       "blocked_reason": ""
     },
     {
@@ -1260,9 +1260,9 @@
       "land": "PLT-11",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest test_health.py -> 5, test_health_monitor_node.py -> 8, test_statustext_from_tlog.py -> 1 passed; strict check OK; sim delivery/health_monitor on -> OK (0.03 m from the target), a silent topic said as ARGUS H:SILENT within 8 s and 14 ARGUS H status texts in the flight's telemetry log; docs/results/2026-11-24-health-monitor.md. Left: nothing has run on the Jetson (its thermal, throttle and GPU files, the cost of the camera subscription), no flight params file has the block, dropped frames and a quiet flight are not flown, nobody has seen a line in QGroundControl",
       "blocked_reason": ""
     },
     {
@@ -1277,9 +1277,9 @@
       "land": "PLT-14",
       "proven_in": "Bench",
       "note": "",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest test_judges_list_view.py -> 14, test_attempt_download.py -> 11, test_ground_station.py -> 4 passed; strict check OK; tools/ground_station.sh judges_list_view.py on a sim flight's list, in the Humble image -> 8 markers, LIST CLEAN. Left (bench, a person): each line of docs/ops/ground_station.md on a club laptop, the download from the aircraft over the field's network timed against the 30 minutes, QGroundControl on the telemetry radio; the lead's word on the download running on the laptop and not in the image",
       "blocked_reason": ""
     },
     {
@@ -1294,9 +1294,9 @@
       "land": "OPS-05",
       "proven_in": "Unit",
       "note": "",
-      "status": "TODO",
+      "status": "DONE",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest test_slot_clock.py -> 22, test_go.py -> 33, test_ops_documents.py -> 8 passed; strict check OK. The budget's numbers are working values until the organisers say how long a slot is and a rehearsal has been timed (Needs a person)",
       "blocked_reason": ""
     },
     {
@@ -1309,9 +1309,9 @@
       "land": "OPS-07",
       "proven_in": "Unit",
       "note": "Code part only: the impulse analysis script",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest test_impulse_rig.py -> 11 passed; strict check OK. Left (hardware, a person): build the rig (docs/ops/impulse_rig.md), record set-downs at three or more descent speeds, and run tools/impulse_rig.py against the organisers' limit once it is announced; only generated signals have been through the tool",
       "blocked_reason": ""
     },
     {
@@ -1341,9 +1341,9 @@
       "land": "CEN-07",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest test_wind_compensation.py, test_centring_missions.py, tools/test/test_cen_loop_sim.py -> pass; strict check OK; loop sim: 0.3 m/s steady push, hold p95 0.56 m -> 0.05 m; sim holds in strong wind, one seed each: p95 0.341 m with the flag against 0.280 m without at 6 m, 0.292 against 0.272 m at 2 m (docs/results/2026-11-24-wind-compensation.md). Not shown to help in the sim; left: a field hold in steady wind on the retune alone, then keep or cut (lead).",
       "blocked_reason": ""
     },
     {
@@ -1359,9 +1359,9 @@
       "land": "CEN-08",
       "proven_in": "Sim, Field",
       "note": "",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest test_release_offset.py, test_release_offset_mission.py, tools/test/test_release_offset_fit.py -> pass; strict check OK; sim: drop/release_offset_wind seeds 1-3 (K 0) 0.08, 0.45, 0.40 m, fit K 1.61; drop/release_offset_wind_fitted seeds 1-3 (K 1.61) 1.09, 0.44, 1.46 m: the model failed in the sim (docs/results/2026-11-25-release-offset.md). No K shipped, flag off. Left: field drops (at least ten, two heights), fit, held-out drops, then keep or cut (lead, flight team).",
       "blocked_reason": ""
     },
     {
@@ -1376,9 +1376,9 @@
       "land": "CEN-09",
       "proven_in": "Sim",
       "note": "",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest src/drone_mission_core/test/test_precision_loiter.py -> 10 passed; strict check OK. Bridge only; spec audit INCOMPLETE (comparison in the A/B harness and PLND parameters missing), flight review: blocker fixed, concerns recorded (docs/build/notes/CEN-09.md). Left: the sim comparison and its set-up, and a check of ArduPilot's reading of the message (lead decides whether to fly it).",
       "blocked_reason": ""
     },
     {
@@ -1393,9 +1393,9 @@
       "land": "SIM-12",
       "proven_in": "Unit",
       "note": "",
-      "status": "TODO",
+      "status": "PARTIAL",
       "attempts": 0,
-      "evidence": "",
+      "evidence": "pytest sim/test/test_splat_twin.py -> 6 passed; strict check OK; stand-in render set end to end: target detected in 35 of 35 whole-target frames (docs/build/notes/SIM-12.md). Left: capture the field, train a splat when the hold allows, render along a flight's poses (a person; the spec's first cut).",
       "blocked_reason": ""
     },
     {
@@ -1598,16 +1598,16 @@
       "after_ids": [
         "SIM-11"
       ],
-      "status": "not run",
-      "result": ""
+      "status": "PASS",
+      "result": "docs/results/2026-11-26-gate-G0.md"
     },
     "G1": {
       "title": "Estimator and centring",
       "after_ids": [
         "CEN-02"
       ],
-      "status": "not run",
-      "result": ""
+      "status": "PASS",
+      "result": "docs/results/2026-11-20-gate-G1.md"
     },
     "G2": {
       "title": "Drop",
@@ -1616,8 +1616,8 @@
         "CEN-10",
         "CEN-12"
       ],
-      "status": "not run",
-      "result": ""
+      "status": "FAIL",
+      "result": "docs/results/2026-11-26-gate-G2.md"
     },
     "G3": {
       "title": "Delivery",
@@ -1625,8 +1625,8 @@
         "CEN-05",
         "CEN-10"
       ],
-      "status": "not run",
-      "result": ""
+      "status": "FAIL",
+      "result": "docs/results/2026-11-20-gate-G3.md"
     },
     "G4": {
       "title": "Localisation (oracle detector until a trained model exists)",
@@ -1635,8 +1635,8 @@
         "LOC-10",
         "LOC-11"
       ],
-      "status": "not run",
-      "result": ""
+      "status": "PASS",
+      "result": "docs/results/2026-12-26-gate-G4-rules-marker.md"
     },
     "G5": {
       "title": "Recovery",
@@ -1644,34 +1644,34 @@
         "REC-2",
         "REC-8"
       ],
-      "status": "not run",
-      "result": ""
+      "status": "PASS",
+      "result": "docs/results/2026-11-22-gate-G5.md"
     },
     "G6": {
       "title": "GPS missions",
       "after_ids": [
         "PLT-13"
       ],
-      "status": "not run",
-      "result": ""
+      "status": "PASS",
+      "result": "docs/results/2026-11-23-gate-G6.md"
     },
     "G0-W2": {
       "title": "Flags-off baseline re-check after wave 2",
       "after_wave": "2",
-      "status": "not run",
-      "result": ""
+      "status": "PASS",
+      "result": "docs/results/2026-11-18-gate-G0-W2.md"
     },
     "G0-W3": {
       "title": "Flags-off baseline re-check after wave 3",
       "after_wave": "3",
-      "status": "not run",
-      "result": ""
+      "status": "PASS",
+      "result": "docs/results/2026-11-23-gate-G0-W3.md"
     },
     "G0-W4": {
       "title": "Flags-off baseline re-check after wave 4",
       "after_wave": "4",
-      "status": "not run",
-      "result": ""
+      "status": "PASS",
+      "result": "docs/results/2026-11-23-gate-G0-W4.md"
     },
     "G7": {
       "title": "Field replay",

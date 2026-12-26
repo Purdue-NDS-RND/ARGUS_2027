@@ -28,7 +28,7 @@ After: `python3 sim/scenario/build.py sim/scenarios/delivery/clutter.yaml` place
 - `sim/scenario/build.py:212` `build_sequence`: the shipped sequence plus config overrides, target coordinates with the coordinate error, the waypoint file and, in variant `on`, the flags. An undeclared flag, an unknown mission name or an unknown setting fails the build.
 - `sim/scenario/build.py:185` `build_world`: the site world with each object's model inserted with its pose, and the sun's direction.
 - `sim/scenario/spec.py:140` `parse_scenario`: every key and object setting is checked against a list, so a typo is an error.
-- `src/drone_utils/drone_utils/sdf_objects.py:418` `build_marker_sdf` and `:526` `build_bucket_sdf`: the marker with its digit centred; the bucket as one dynamic link with a solid cylinder's inertia and an upright handle.
+- `src/drone_utils/drone_utils/sdf_objects.py:418` `build_marker_sdf` and `:526` `build_bucket_sdf`: the marker with its digit in the right-hand white triangle, underlined (centred until 26 December 2026); the bucket as one dynamic link with a solid cylinder's inertia and an upright handle.
 
 ## Evidence
 

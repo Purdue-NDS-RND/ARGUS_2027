@@ -359,7 +359,7 @@ The drone flies a lawnmower pattern at or above 25 ft, finds every numbered mark
 
 ### Problems found while writing this section
 
-- The synthetic and Gazebo marker models put the digit in a different place from the rules' marker (the rules centre the digit in the X). DAT and SIM fix both.
+- The synthetic and Gazebo marker models put the digit in a different place from the rules' marker. Corrected 26 December 2026: the rules (Rev 1, page 15) put the digit in the right-hand white triangle, underlined, as on the 2026 plate, and both models now draw it there.
 - `image_grabber` publishes the new camera matrix after undistortion together with the original distortion coefficients, which double-corrects downstream. FND-05 and PLT-03 replace this.
 
 ## Recovery (REC)
@@ -639,7 +639,7 @@ This table has no "Proven in" column: a SIM feature is proven in sim when its Pa
 
 - One YAML per test case in `sim/scenarios/<mission>/`: mission, site, seed, sequence file, config overrides, flags, objects (markers with size, digit and heading; X mat; bucket with mass), random placement rules, error in the given coordinates, wind, GPS events, sun, sensor profile, judge settings.
 - `sim/scenario/build.py` (ROS-free) writes a run folder: the world with every object embedded (no spawn race), the vehicle variant and matching bridge file, SITL parameters, the run's sequence, `truth.json` and `judge.yaml`.
-- `sdf_objects.py` gains marker (0.6 and 1.2 m, digit centred in the X as the rules show), green X mat, bucket (dynamic, handle upright, mass as a parameter) and payload builders. Recovery's models (REC-8) use these builders.
+- `sdf_objects.py` gains marker (0.6 and 1.2 m, digit in the right-hand white triangle, underlined, as rules Rev 1, page 15 show), green X mat, bucket (dynamic, handle upright, mass as a parameter) and payload builders. Recovery's models (REC-8) use these builders.
 - Flags from a scenario reach only the generated sequence under `sim/.state`, so shipped YAML stays false; a flag name that does not exist in shipped config fails the build.
 
 ### SIM-02 Competition site

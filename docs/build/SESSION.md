@@ -144,4 +144,6 @@ These belong to the lead or to other tools. The run settings deny most of them o
 
 ## Landing on main
 
+Done: the build landed on 26 December 2026 as six pull requests in the plan's order (#15 to #18, #20, #21). What follows is how it was planned.
+
 The integration branch is never merged as a whole. Between waves or after the session, with no `/build` running in that checkout, the lead runs `/land`, which puts the next landing group's commits on a fresh `<area>/land-<group>` branch from `origin/main`. The lead then runs `/ship` and reviews the pull request. The session itself doesn't wait for landing.
