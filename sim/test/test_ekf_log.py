@@ -114,7 +114,7 @@ def test_an_estimate_that_steps_with_the_glitch_jumped(tmp_path):
     log = ekf_log.read_log(write_log(tmp_path / "a.BIN", glitch_flight(lambda t: 5.0 if 22.0 <= t < 31.0 else 0.0), ekf_type=3.0))
     (found,) = ekf_log.glitches(log)
     assert found["verdict"] == "jumped" and abs(found["moved_m"] - 5.0) < 0.05 and abs(found["largest_step_m"] - 5.0) < 0.05
-    assert abs(found["jump_after_s"] - 2.0) < 0.15
+    assert abs(found["jump_after_s"] - 2.0) < 0.15 and abs(found["off_for_s"] - 9.0) < 0.15
     assert abs(found["moved_after_m"] - 5.0) < 0.05  # still off when the glitch ended, back within the settling time
 
 
@@ -125,9 +125,17 @@ def test_an_estimate_that_stays_on_the_truth_held(tmp_path):
 
 
 def test_an_estimate_pulled_slowly_is_not_called_a_jump(tmp_path):
-    log = ekf_log.read_log(write_log(tmp_path / "a.BIN", glitch_flight(lambda t: min(max(t - 20.0, 0.0), 10.0) * 0.3 if t < 30.5 else 0.0), ekf_type=3.0))
+    log = ekf_log.read_log(write_log(tmp_path / "a.BIN", glitch_flight(lambda t: min(max(t - 20.0, 0.0), 10.0) * 0.3 - max(t - 30.0, 0.0) * 0.3), ekf_type=3.0))
     (found,) = ekf_log.glitches(log)
     assert found["verdict"] == "moved slowly" and abs(found["moved_m"] - 3.0) < 0.1 and found["largest_step_m"] < ekf_log.JUMP_M
+
+
+def test_a_jump_just_as_the_glitch_ends_is_still_a_jump(tmp_path):
+    """EKF3 gives up on a rejected fix after 10 s: for a 10 s glitch the vehicle's position steps as the glitch ends, and briefly."""
+    log = ekf_log.read_log(write_log(tmp_path / "a.BIN", glitch_flight(lambda t: 5.0 if 30.05 <= t < 30.25 else 0.0), ekf_type=3.0))
+    (found,) = ekf_log.glitches(log)
+    assert found["verdict"] == "jumped" and found["moved_m"] < 0.05 and abs(found["moved_after_m"] - 5.0) < 0.05
+    assert abs(found["jump_after_s"] - 10.1) < 0.15 and abs(found["off_for_s"] - 0.2) < 0.05 and found["end_m"] < 0.05
 
 
 def test_ekf3s_own_position_through_a_fault_is_reported_beside_the_estimate(tmp_path):
