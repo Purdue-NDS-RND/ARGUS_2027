@@ -2,7 +2,7 @@
 """Build a scenario into a run folder. No ROS, no Gazebo.
 
   python3 sim/scenario/build.py sim/scenarios/delivery/baseline.yaml
-  python3 sim/scenario/build.py <scenario.yaml> [--seed N] [--variant off|on] [--out DIR] [--dry-run]
+  python3 sim/scenario/build.py <scenario.yaml> [--seed N] [--variant off|on] [--estimator sim|ekf3] [--out DIR] [--dry-run]
 
 The run folder (default sim/.state/runs/<mission>-<name>-s<seed>-<variant>) gets:
 
@@ -23,6 +23,12 @@ declares fails the build, as does a setting or a config key nothing reads.
 A scenario with `sim_time: true` runs on Gazebo's clock in variant "on" (the
 sim's start script and the mission launch read it from scenario.json); in
 variant "off" it runs on wall time like every other.
+
+`--estimator` is what ArduPilot takes its position from. "sim", the default,
+writes nothing: SITL's own default flies on the simulator's state
+(AHRS_EKF_TYPE 10), as every run has. "ekf3" adds AHRS_EKF_TYPE 3 to
+sitl.parm, so the vehicle flies on EKF3 as the aircraft does. scenario.json
+records which, under `estimator`.
 """
 
 from __future__ import annotations
@@ -42,6 +48,7 @@ REPO = SIM_DIR.parent
 sys.path[:0] = [str(SIM_DIR), str(REPO / "src" / "drone_utils")]
 
 import site_file  # noqa: E402
+from ekf_log import AHRS_EKF_TYPE_OF, DEFAULT_ESTIMATOR  # noqa: E402
 from drone_utils import sdf_objects  # noqa: E402  (no ROS imports: used from the source tree)
 from judge import MISSIONS, default_settings  # noqa: E402
 import payload_bridge  # noqa: E402
@@ -282,6 +289,9 @@ _SUN_DIRECTION = re.compile(r'(<light type="directional" name="sun">.*?<directio
 # the Gazebo backend (it takes ranges Gazebo would have to send) and fails the pre-arm check: tried under SIM-05.
 SITL_BASE_PARAMS = {"SIM_TERRAIN": 0}
 RECOVERY_PARM = SIM_DIR / "params" / "recovery.parm"
+# What each estimator adds to sitl.parm, after everything else. The default adds nothing: the file is the one it
+# always was, and SITL flies on its own default.
+ESTIMATOR_PARAMS = {DEFAULT_ESTIMATOR: {}, "ekf3": {"AHRS_EKF_TYPE": AHRS_EKF_TYPE_OF["ekf3"]}}
 FC_BASELINE = REPO / "platform" / "fcu" / "argus_2027.param"  # the 2027 flight-controller baseline (PLT-08)
 
 
@@ -542,12 +552,18 @@ def _driver(scenario: Scenario, site_path: Path, run_dir: Path) -> dict | None:
     return {"tool": tool, "command": command}
 
 
-def build_run(scenario_path, out_dir=None, seed: int | None = None, variant: str = "off", dry_run: bool = False, record: bool = False) -> Path:
+def build_run(
+    scenario_path, out_dir=None, seed: int | None = None, variant: str = "off", dry_run: bool = False, record: bool = False, estimator: str = DEFAULT_ESTIMATOR
+) -> Path:
     import yaml
 
     if variant not in ("off", "on"):
         raise BuildError(f"variant must be 'off' or 'on', got {variant!r}")
+    if estimator not in ESTIMATOR_PARAMS:
+        raise BuildError(f"estimator must be one of {', '.join(ESTIMATOR_PARAMS)}, got {estimator!r}")
     scenario = load_scenario(scenario_path)
+    if "AHRS_EKF_TYPE" in scenario.sitl_params:
+        raise BuildError(f"{scenario.path}: sitl_params sets AHRS_EKF_TYPE; the estimator is chosen with --estimator, so that scenario.json records it")
     seed = scenario.seed if seed is None else int(seed)
     flags_on = variant == "on"
     run_dir = Path(out_dir) if out_dir is not None else default_run_dir(scenario, seed, variant)
@@ -672,6 +688,7 @@ def build_run(scenario_path, out_dir=None, seed: int | None = None, variant: str
         "site_file": str(site_path),
         "seed": seed,
         "variant": variant,
+        "estimator": estimator,  # what ArduPilot takes its position from: "sim" (SITL's default) or "ekf3" (sitl.parm sets it)
         "flags": dict(scenario.flags) if flags_on else {},
         "node_flags": copy.deepcopy(scenario.node_flags) if flags_on else {},
         "sim_time": sim_time,
@@ -725,7 +742,7 @@ def build_run(scenario_path, out_dir=None, seed: int | None = None, variant: str
     # With something to let go or take hold of, the flight controller gets the sim's gripper and sprayer outputs.
     # A flight of the recovery vehicle gets the recovery parameters (sim/params/recovery.parm); the scenario's own come last.
     recovery = read_parm(RECOVERY_PARM) if scenario.sensor_profile == "recovery" else {}
-    sitl = {**SITL_BASE_PARAMS, **(payload_bridge.SITL_PARAMS if bridge else {}), **recovery, **scripting, **scenario.sitl_params}
+    sitl = {**SITL_BASE_PARAMS, **(payload_bridge.SITL_PARAMS if bridge else {}), **recovery, **scripting, **scenario.sitl_params, **ESTIMATOR_PARAMS[estimator]}
     (run_dir / "sitl.parm").write_text("".join(f"{name} {value:g}\n" for name, value in sitl.items()))
     if preflight is not None:
         sim_baseline = [line for line in FC_BASELINE.read_text().splitlines() if line and not line.startswith(("#", "RNGFND1_", "SERIAL"))]
@@ -754,9 +771,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, help="run folder (default: sim/.state/runs/<mission>-<name>-s<seed>-<variant>)")
     parser.add_argument("--dry-run", action="store_true", help="check the scenario and print the run folder, write nothing")
     parser.add_argument("--record", action="store_true", help="record the flight's topics into <run folder>/bag for replay (SIM-09)")
+    parser.add_argument("--estimator", choices=tuple(ESTIMATOR_PARAMS), default=DEFAULT_ESTIMATOR, help="sim: SITL's default, nothing written (as always); ekf3: sitl.parm sets AHRS_EKF_TYPE 3")
     args = parser.parse_args(argv)
     try:
-        run_dir = build_run(args.scenario, args.out, seed=args.seed, variant=args.variant, dry_run=args.dry_run, record=args.record)
+        run_dir = build_run(args.scenario, args.out, seed=args.seed, variant=args.variant, dry_run=args.dry_run, record=args.record, estimator=args.estimator)
     except BuildError as error:
         print(f"scenario: {error}", file=sys.stderr)
         return 2
