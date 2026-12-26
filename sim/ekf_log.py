@@ -19,8 +19,10 @@ position is from the truth:
 `offsets` compares XKF1 with SIM2 on the ground, hovering and moving, and
 leaves out the samples of a GPS fault (while any SIM_GPS parameter is off its
 first value) and the SETTLE_S after it. `glitches` compares POS with SIM
-through each fault: "jumped" is a step of JUMP_M within STEP_S, "moved
-slowly" the same distance without such a step, "held" neither.
+through each fault and the SETTLE_S after it: "jumped" is a step of JUMP_M
+within STEP_S, "moved slowly" the same distance without such a step, "held"
+neither. `jump_after_s` counts from the fault's start and `off_for_s` is how
+long the position stayed JUMP_M or more from where it had been.
 
 `readback` finds the dataflash log a flight left (the files in SITL's log
 folder written since the flight began), reads AHRS_EKF_TYPE from it and
@@ -211,26 +213,33 @@ def _through_fault(errors: List[Tuple[float, float, float]], start: float, end: 
     before = [(north, east) for t, north, east in errors if start - BEFORE_S <= t < start]
     during = [(t, north, east) for t, north, east in errors if start <= t <= end]
     after = [(t, north, east) for t, north, east in errors if end < t <= end + SETTLE_S]
-    item = {"verdict": "no position logged", "moved_m": None, "largest_step_m": None, "jump_after_s": None, "moved_after_m": None, "end_m": None}
+    item = {"verdict": "no position logged", "moved_m": None, "largest_step_m": None, "jump_after_s": None, "off_for_s": None, "moved_after_m": None, "end_m": None}
     if not before or not during:
         return item
     base_north = _percentile([north for north, _ in before], 0.5)
     base_east = _percentile([east for _, east in before], 0.5)
     item["moved_m"] = max(math.hypot(north - base_north, east - base_east) for _, north, east in during)
-    largest, jump_at, tail = 0.0, None, 0
-    for head in range(len(during)):
-        while during[head][0] - during[tail][0] > STEP_S:
+    # A jump is looked for through the fault and the settling time after it: EKF3 gives up on a rejected fix after
+    # 10 s, which for a 10 s glitch is the moment the glitch ends.
+    span = during + after
+    largest, jump_at, tail, off = 0.0, None, 0, 0.0
+    for head in range(len(span)):
+        while span[head][0] - span[tail][0] > STEP_S:
             tail += 1
-        step = math.hypot(during[head][1] - during[tail][1], during[head][2] - during[tail][2])
+        step = math.hypot(span[head][1] - span[tail][1], span[head][2] - span[tail][2])
         largest = max(largest, step)
         if jump_at is None and step >= JUMP_M:
-            jump_at = during[head][0]
+            jump_at = span[head][0]
+        if head and math.hypot(span[head][1] - base_north, span[head][2] - base_east) >= JUMP_M:
+            off += span[head][0] - span[head - 1][0]
     item["largest_step_m"] = largest
-    item["jump_after_s"] = None if jump_at is None else jump_at - start
-    item["verdict"] = "jumped" if jump_at is not None else ("moved slowly" if item["moved_m"] >= JUMP_M else "held")
+    item["jump_after_s"] = None if jump_at is None else jump_at - start  # from the fault's start; later than its length: after it ended
+    item["off_for_s"] = off  # how long the position was JUMP_M or more from where it had been
     if after:
         item["moved_after_m"] = max(math.hypot(north - base_north, east - base_east) for _, north, east in after)
         item["end_m"] = math.hypot(after[-1][1] - base_north, after[-1][2] - base_east)
+    furthest = max(item["moved_m"], item["moved_after_m"] or 0.0)
+    item["verdict"] = "jumped" if jump_at is not None else ("moved slowly" if furthest >= JUMP_M else "held")
     return item
 
 
@@ -342,7 +351,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 step = "n/a" if item["largest_step_m"] is None else f"{item['largest_step_m']:.2f} m"
                 ekf = item["ekf3"]
                 ekf_moved = "n/a" if ekf["moved_m"] is None else f"{ekf['moved_m']:.2f} m"
-                print(f"{path.name}  AHRS_EKF_TYPE {ekf_type(log)}  fault {item['t_start']:.1f} to {item['t_end']:.1f} s: {item['verdict']}; moved {moved}, largest step in {STEP_S:g} s {step}; EKF3's own: {ekf['verdict']}, moved {ekf_moved}")
+                when = "" if item["jump_after_s"] is None else f" {item['jump_after_s']:.1f} s after it began, off for {item['off_for_s']:.1f} s"
+                print(f"{path.name}  AHRS_EKF_TYPE {ekf_type(log)}  fault {item['t_start']:.1f} to {item['t_end']:.1f} s: {item['verdict']}{when}; moved {moved} during it, largest step in {STEP_S:g} s {step}; "
+                      f"EKF3's own: {ekf['verdict']}, moved {ekf_moved}")
             continue
         found = offsets(log)
         rows.append({"log": path.name, "ahrs_ekf_type": ekf_type(log), "gps_faults": len(fault_windows(log)), **found})
