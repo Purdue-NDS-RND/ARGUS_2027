@@ -53,6 +53,10 @@ and to the side:
                  nothing on the hook: up to CENTRE's height and `clear_aside_m`
                  to the side first, so that whatever follows the failure (an
                  RTL's climb, or a landing) does not begin over the bucket.
+                 After the release every failure goes this way: the bucket
+                 just set down is under the vehicle. With no height above
+                 the ground, or no position, it holds there, for as long as
+                 RETREAT may last, and only then fails where it is.
 
 What follows a failure is the executor's abort, and `abort_mode()` says which
 mode it asks for: RTL while the gripper has never closed and there is a
@@ -62,7 +66,8 @@ Three attempts at the handle in all (`max_attempts`); then the mission
 fails. Before the gripper has been told to close the mission also fails when
 its time budget runs out or a state outstays its limit; once it has, until
 the attach check has said the hook is empty, and with the bucket on, either
-is a CARRYING_FAULT. The bucket lost on the way (recovery_grip.LoadWatch)
+is a CARRYING_FAULT (the budget alone does not stop the way back: it counts
+again once the bucket is let go). The bucket lost on the way (recovery_grip.LoadWatch)
 fails the mission where it is.
 
 Below CENTRE the height is the rangefinder's or there is none: the cone, the
@@ -349,6 +354,10 @@ class RecoveryFlight:
     def _give_up(self, r: Readings, now: float, why: str) -> Command:
         """Fail from where the mission is: with the gripper closed, land with whatever is on it; over the bucket,
         retreat first; otherwise fail on the spot."""
+        if self._over_the_released_bucket() and self.state != RETREAT:
+            self._fail_reason = why  # (with a height or without one: what follows the failure is a landing)
+            self._to(RETREAT, now, why)
+            return self._local(self._cmd[0], self._cmd[1], max(self._cmd[2], r.up))
         if self.state in (ENGAGE, LIFT, VERIFY_ATTACH) and self._closed():
             self._fault(now, why + " (the gripper is closed: nothing is let go)")
             return self._carrying_fault(r, now, self.reason)
@@ -357,6 +366,10 @@ class RecoveryFlight:
             self._to(RETREAT, now, why)
             return self._hold(r)
         return self._fail(now, why)
+
+    def _over_the_released_bucket(self) -> bool:
+        """The bucket has been let go and the vehicle has not yet climbed and moved to the side of it."""
+        return self.released and self.state in (SET_DOWN, CLEAR, RETREAT)
 
     def _land(self, r: Readings, now: float, reason: str = "") -> Command:
         """The flight controller's own landing, asked for now and again every LAND_RETRY_S until its mode is seen."""
@@ -445,6 +458,10 @@ class RecoveryFlight:
             self._started_s = self._state_since_s = now
         dt = 0.0 if self._last_s is None else min(MAX_TICK_S, max(0.0, now - self._last_s))
         self._last_s = now
+        if self.state == SET_DOWN and self._set_down.phase == back.RELEASE and isinstance(r.ack, grip.Ack) and r.ack.attempt == self._set_down.attempt and r.ack.result == grip.ACK_OK:
+            # The gripper has opened, whatever else this tick brings. (An open never answered is not known to be a
+            # release: the bucket may be on the hook, and is landed with, not lifted with an open on its way.)
+            self.released = True
         if self.state == COMPLETE:
             return Command(SUCCESS)
         if self.state == FAILED:
@@ -462,9 +479,20 @@ class RecoveryFlight:
             self._no_position_since_s = self._no_position_since_s if self._no_position_since_s is not None else now
             if self.state != CHECKS and now - self._no_position_since_s < NO_POSITION_S:
                 return Command(RUNNING, reason="no position this tick: the last setpoint stands")
+            if self._over_the_released_bucket():
+                # A failure here is a landing on the bucket: the last setpoint stands for as long as a retreat may last.
+                if self.state != RETREAT:
+                    self._fail_reason = "no position from the flight controller"
+                    self._to(RETREAT, now, self._fail_reason)
+                if now - self._state_since_s >= STATE_LIMIT_S[RETREAT]:
+                    return self._fail(now, self._fail_reason)
+                return Command(RUNNING, reason="no position over the bucket just set down: the last setpoint stands")
             if self.state in CARRYING or self._closed():
                 return self._carrying_fault(r, now, "no position")
             return self._fail(now, "no position from the flight controller")
+        if self._over_the_released_bucket() and self._no_position_since_s is not None and now - self._no_position_since_s >= NO_POSITION_S:
+            # Back after a second or more, perhaps in a frame that has moved: up and to the side from where it is now.
+            self._cmd, self._clear_goal = (r.e, r.n, r.up), None
         self._no_position_since_s = None
         if self._previous_en is not None and not self._trusted(r):
             self._flown_untrusted_m += math.hypot(r.e - self._previous_en[0], r.n - self._previous_en[1])
@@ -488,7 +516,7 @@ class RecoveryFlight:
         outstayed = limit is not None and now - since >= limit
         if self.state not in (CARRYING_FAULT, CHECKS) and (outstayed or (out_of_time and not carrying and self.state not in (RETREAT, LANDING))):
             why = f"{self.state} lasted over {limit:g} s" if outstayed else f"the time budget of {self.plan.time_budget_s:g} s ran out in {self.state}"
-            if carrying:
+            if carrying and not self.released:
                 self._fault(now, why)
             elif self.state == RETREAT:
                 return self._fail(now, self._fail_reason)
@@ -787,6 +815,9 @@ class RecoveryFlight:
 
     def _retreating(self, r: Readings, now: float, dt: float) -> Command:
         """Failing over the bucket with nothing on the hook: up and to the side, then the failure."""
+        if self.released:
+            command = self._up_and_aside(r, now, dt)
+            return command if command is not None else self._fail(now, self._fail_reason)
         if r.agl_m is None:
             return self._fail(now, self._fail_reason)
         e, n = self._cmd[0], self._cmd[1]
@@ -922,7 +953,7 @@ class RecoveryFlight:
                 return Command(SUCCESS, reason=self.reason)
             self._clear_goal = None
             self._to(CLEAR, now)
-            return self._local(e, n, up)
+            return self._local(e, n, max(up, r.up))  # (the set-down's setpoint may be under the vehicle: it is not followed down)
         if answer.action == back.LAND:
             return self._land(r, now, answer.reason)
         if self._landing:
@@ -932,25 +963,35 @@ class RecoveryFlight:
             return Command(RUNNING, LOCAL, command.e, command.n, command.up, gripper=OPEN, attempt=answer.attempt)
         return command
 
-    def _clear(self, r: Readings, now: float, dt: float) -> Command:
+    def _up_and_aside(self, r: Readings, now: float, dt: float) -> Optional[Command]:
+        """From the bucket just set down: up clear of it, then to the side. None once there; a hold with no height."""
         blind = self._need_height(r, now)
         if blind is not None:
             return blind
         if self._clear_goal is None:
-            # Up clear of the bucket, then to the side: the next mission lands away from it.
-            self._clear_goal = (self._cmd[0] + self.plan.clear_aside_m, self._cmd[1], self._centre_agl())
-        east, north, agl = self._clear_goal
-        up = self._climb_toward(r, self._up_for(r, agl), CLIMB_RATE_MPS, dt)
+            # The height is for when the rangefinder is gone: in the local frame, up by what CENTRE's height is over the
+            # set-down's. A height above home can then neither pass for clear of the bucket nor bring the vehicle down.
+            self._clear_goal = (self._cmd[0] + self.plan.clear_aside_m, self._cmd[1], max(self._cmd[2], r.up) + max(0.0, self._centre_agl() - self._touch_range_m))
+        east, north, goal_up = self._clear_goal
+        if r.agl_from_rangefinder:
+            goal_up = self._up_for(r, self._centre_agl())
+        up = max(self._cmd[2], self._climb_toward(r, goal_up, CLIMB_RATE_MPS, dt))
         e, n = self._cmd[0], self._cmd[1]
-        if r.agl_m >= agl - HEIGHT_M:
+        if r.up >= goal_up - HEIGHT_M:
             e, n = self._walk(r, east, north, capped_speed("centring", 1.0), dt)
             if math.hypot(r.e - east, r.n - north) <= ARRIVED_BACK_M:
-                if self.plan.land_after:
-                    self._to(LANDING, now)
-                    return self._land(r, now)
-                self._to(COMPLETE, now)
-                return Command(SUCCESS)
+                return None
         return self._local(e, n, up)
+
+    def _clear(self, r: Readings, now: float, dt: float) -> Command:
+        command = self._up_and_aside(r, now, dt)
+        if command is not None:
+            return command
+        if self.plan.land_after:
+            self._to(LANDING, now)
+            return self._land(r, now)
+        self._to(COMPLETE, now)
+        return Command(SUCCESS)
 
     def _landing_beside(self, r: Readings, now: float, dt: float) -> Command:
         if r.landed is True and grip._fresh(r.landed_age_s, grip.LANDED_MAX_AGE_S):

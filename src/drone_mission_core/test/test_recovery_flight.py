@@ -539,12 +539,160 @@ def test_a_failure_after_the_release_lands_where_it_is_and_not_on_the_bucket_at_
     fly(flight, world, until=lambda f, w: f.state == rf.CLEAR)
     assert flight.released and flight.abort_mode() == "LAND"
     frozen = world.readings()
-    for _ in range(int(60.0 * 20)):  # CLEAR outstays its limit: the vehicle is held where it is
+    for _ in range(int(80.0 * 20)):  # CLEAR outstays its limit, and the retreat after it: the vehicle is held where it is
         world.t += 0.05
         command = flight.update(dataclasses.replace(frozen, now_s=world.t))
         if command.status != rf.RUNNING:
             break
-    assert flight.state in (rf.FAILED, rf.CARRYING_FAULT) and flight.abort_mode() == "LAND"
+    assert flight.state == rf.FAILED and flight.transitions[-3:] == [rf.CLEAR, rf.RETREAT, rf.FAILED] and flight.abort_mode() == "LAND"
+
+
+# --- after the release: up and to the side before any failure ----------------------------------------------------
+# What follows a failure is the executor's LAND, straight down from where the mission failed: over the bucket it has
+# just set down it would be a landing on it.
+
+CLEAR_AGL = 3.0 + HOOK + HANDLE  # CENTRE's height, where the vehicle is clear of the bucket
+
+
+def times_of_the_usual_flight():
+    """When, from its start, the usual flight enters each state, and when the release is acknowledged."""
+    world, flight, times = World(), rf.RecoveryFlight(plan()), {}
+    while flight.state != rf.COMPLETE:
+        world.apply(flight.update(world.readings()))
+        times.setdefault(flight.state, world.t - 100.0)
+        if flight.released:
+            times.setdefault("released", world.t - 100.0)
+    return times
+
+
+def fly_after_the_release(flight, world, change=None, seconds=900.0, from_the_open=False):
+    """Fly to the end, `change`ing the readings from the release on (or from the open command). The path since then, and the last command."""
+    path, command = [], None
+    for _ in range(int(seconds * 20)):
+        readings = world.readings()
+        if (flight.released or (from_the_open and world.opens)) and change is not None:
+            readings = change(readings)
+        command = flight.update(readings)
+        world.apply(command)
+        if flight.released:
+            path.append((world.t, *world.pos, command))
+        if command.status != rf.RUNNING:
+            break
+    return path, command
+
+
+def assert_up_and_aside_before_the_end(world, path, last, why):
+    assert last.status == rf.FAILURE and why in last.reason
+    assert_up_and_aside(world, path)
+
+
+def assert_up_and_aside(world, path):
+    aside = math.hypot(world.pos[0] - world.bucket[0], world.pos[1] - world.bucket[1])
+    assert aside >= 2.0 - 0.35, f"failed, for a LAND, {aside:.2f} m from the bucket just set down and {world.pos[2]:.2f} m up"
+    assert world.modes == [] and world.pos[2] >= CLEAR_AGL - 0.35
+    for _t, e, n, up, _command in path:
+        assert math.hypot(e - world.bucket[0], n - world.bucket[1]) < 0.35 or up >= CLEAR_AGL - 0.35, "moved to the side before it was up"
+    ups = [up for _t, _e, _n, up, _command in path]
+    assert all(later >= earlier - 0.02 for earlier, later in zip(ups, ups[1:])), "came down after the release"
+
+
+@pytest.mark.parametrize("state", [rf.RETURN, rf.SET_DOWN, "released", rf.CLEAR])
+def test_a_budget_that_runs_out_with_the_bucket_on_or_just_let_go_ends_clear_of_it(state):
+    world = World()
+    flight = rf.RecoveryFlight(plan(time_budget_s=times_of_the_usual_flight()[state] + 0.5))
+    path, last = fly_after_the_release(flight, world)
+    assert flight.released and math.hypot(*world.bucket) < 0.35  # the bucket is still brought home and set down
+    assert_up_and_aside_before_the_end(world, path, last, "time budget")
+    assert flight.abort_mode() == "LAND"
+
+
+@pytest.mark.parametrize("state", [rf.SET_DOWN, rf.CLEAR])
+def test_a_state_that_outstays_its_limit_after_the_release_ends_clear_of_the_bucket(state, monkeypatch):
+    times = times_of_the_usual_flight()
+    limit = times["released"] - times[rf.SET_DOWN] + 0.5 if state == rf.SET_DOWN else 2.0  # SET_DOWN's: while the release is being confirmed
+    monkeypatch.setitem(rf.STATE_LIMIT_S, state, limit)
+    world, flight = World(), rf.RecoveryFlight(plan())
+    path, last = fly_after_the_release(flight, world)
+    assert flight.released and not world.attached
+    assert_up_and_aside_before_the_end(world, path, last, f"{state} lasted over")
+
+
+@pytest.mark.parametrize("ranged", [True, False])
+def test_a_position_that_comes_back_in_a_frame_that_has_moved_does_not_skip_the_climb(ranged):
+    """The flight-safety review's finding: 4 m more in the local frame passed for a climb already made."""
+    world, flight = World(), rf.RecoveryFlight(plan())
+    fly(flight, world, until=lambda f, w: f.state == rf.CLEAR)
+    start, path, command = world.t, [], None
+    for _ in range(int(120 * 20)):
+        r = world.readings()
+        r = dataclasses.replace(r, e=r.e + 3.0, up=r.up + 4.0, agl_from_rangefinder=ranged, range_age_s=0.05 if ranged else None)
+        if world.t - start < 5.0:
+            r = dataclasses.replace(r, e=None, n=None, up=None, yaw_rad=None, agl_m=None)
+        command = flight.update(r)
+        world.apply(dataclasses.replace(command, e=command.e - 3.0, up=command.up - 4.0) if command.frame == rf.LOCAL else command)
+        path.append(tuple(world.pos))
+        if command.status != rf.RUNNING:
+            break
+    away = [(math.hypot(e - world.bucket[0], n - world.bucket[1]), up) for e, n, up in path]
+    assert command.status == rf.FAILURE and away[-1][0] >= 2.0 - 0.35 and world.modes == []
+    assert all(aside < 0.35 or up >= CLEAR_AGL - 0.35 for aside, up in away) and min(up for _aside, up in away) >= path[0][2] - 0.02
+
+
+def test_an_acknowledged_open_is_a_release_even_on_the_tick_the_mission_is_given_up(monkeypatch):
+    # The position gone from the open command on: the acknowledgement comes meanwhile.
+    lost = lambda r: dataclasses.replace(r, e=None, n=None, up=None, yaw_rad=None, agl_m=None)  # noqa: E731
+    world, flight, start = World(), rf.RecoveryFlight(plan()), []
+    path, last = fly_after_the_release(flight, world, lambda r: lost(r) if r.now_s - (start or start.append(r.now_s) or start)[0] < 5.0 else r, from_the_open=True)
+    assert_up_and_aside_before_the_end(world, path, last, "no position")
+    # SET_DOWN's limit falls on the tick that brings the acknowledgement.
+    times = times_of_the_usual_flight()
+    monkeypatch.setitem(rf.STATE_LIMIT_S, rf.SET_DOWN, times["released"] - times[rf.SET_DOWN] - 0.01)
+    world, flight = World(), rf.RecoveryFlight(plan())
+    path, last = fly_after_the_release(flight, world)
+    assert_up_and_aside_before_the_end(world, path, last, "SET_DOWN lasted over")
+
+
+def test_with_no_height_after_the_release_the_vehicle_holds_and_does_not_come_down_and_not_for_ever():
+    blind = lambda r: dataclasses.replace(r, agl_m=None, agl_from_rangefinder=False, range_age_s=None)  # noqa: E731
+    world, flight = World(), rf.RecoveryFlight(plan())
+    path, last = fly_after_the_release(flight, world, blind)
+    ups = [up for _t, _e, _n, up, _command in path]
+    assert last.status == rf.FAILURE and world.modes == [] and min(ups) >= ups[0] - 0.02
+    assert rf.STATE_LIMIT_S[rf.CLEAR] < path[-1][0] - path[0][0] < rf.STATE_LIMIT_S[rf.CLEAR] + rf.STATE_LIMIT_S[rf.RETREAT] + 5.0
+    # The height back before that: up and aside after all. (The budget has run out meanwhile.)
+    world = World()
+    flight = rf.RecoveryFlight(plan(time_budget_s=times_of_the_usual_flight()[rf.CLEAR] + 1.0))
+    start = []
+    path, last = fly_after_the_release(flight, world, lambda r: blind(r) if r.now_s - (start or start.append(r.now_s) or start)[0] < 15.0 else r)
+    assert_up_and_aside_before_the_end(world, path, last, "time budget")
+
+
+@pytest.mark.parametrize("home_is_lower_by", [5.0, -5.0])
+def test_after_the_release_a_height_above_home_neither_skips_the_climb_nor_brings_the_vehicle_down(home_is_lower_by):
+    """The rangefinder gone, the height is above home: 5 m too much reads as clear of the bucket already."""
+    baro = lambda r: dataclasses.replace(r, agl_m=r.agl_m + home_is_lower_by, agl_from_rangefinder=False, range_age_s=None)  # noqa: E731
+    world = World()
+    flight = rf.RecoveryFlight(plan(time_budget_s=times_of_the_usual_flight()["released"]))
+    path, last = fly_after_the_release(flight, world, baro)
+    assert_up_and_aside_before_the_end(world, path, last, "time budget")
+    assert world.pos[2] < CLEAR_AGL + 1.0
+    world, flight = World(), rf.RecoveryFlight(plan(land_after=False))  # and with time enough, in CLEAR itself
+    path, last = fly_after_the_release(flight, world, baro)
+    assert last.status == rf.SUCCESS
+    assert_up_and_aside(world, path)
+
+
+def test_a_position_lost_after_the_release_is_waited_for_over_the_bucket_and_not_landed_on():
+    lost = lambda r: dataclasses.replace(r, e=None, n=None, up=None, yaw_rad=None, agl_m=None)  # noqa: E731
+    for state in ("released", rf.CLEAR):
+        gone_from = 100.0 + times_of_the_usual_flight()[state] + 0.1
+        world, flight = World(), rf.RecoveryFlight(plan())
+        path, last = fly_after_the_release(flight, world, lambda r: lost(r) if gone_from <= r.now_s < gone_from + 5.0 else r)  # noqa: B023
+        assert_up_and_aside_before_the_end(world, path, last, "no position")
+        world, flight = World(), rf.RecoveryFlight(plan())
+        path, last = fly_after_the_release(flight, world, lambda r: lost(r) if gone_from <= r.now_s else r)  # noqa: B023
+        assert last.status == rf.FAILURE and world.modes == []
+        assert path[-1][0] - gone_from == pytest.approx(rf.NO_POSITION_S + rf.STATE_LIMIT_S[rf.RETREAT], abs=0.5)  # a time limit, not for ever
 
 
 def test_with_no_position_to_fly_home_on_the_abort_is_a_landing_whatever_is_on_the_hook():

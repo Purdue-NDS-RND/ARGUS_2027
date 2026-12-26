@@ -321,6 +321,21 @@ def test_a_mission_that_fails_with_the_bucket_on_leaves_the_abort_a_landing():
     assert [mode for _t, mode in context.abort_modes] == [None, "LAND"]
 
 
+def test_a_budget_that_runs_out_on_the_way_home_fails_clear_of_the_bucket_set_down():
+    world = world_tests.World()
+    flown, context = mission(), Context(world)
+    flown.on_enter(context)
+    while flown.flight.state != recovery_flight.RETURN:
+        assert context.tick(flown) == MissionStatus.RUNNING
+    budget = world.t - 100.0 + 1.0
+    world = world_tests.World()
+    flown, context = mission(time_budget_s=budget), Context(world)
+    assert run(flown, context) == MissionStatus.FAILURE and "time budget" in context.errors[-1]
+    # The executor's LAND comes down from here: two metres to the side of the bucket, which was brought home first.
+    assert math.hypot(*world.bucket) < 0.35 and math.hypot(world.pos[0] - world.bucket[0], world.pos[1] - world.bucket[1]) > 1.6
+    assert context.modes == [] and world.pos[2] > 3.4 and context.abort_modes[-1][1] == "LAND"
+
+
 def test_a_mission_that_fails_before_its_gripper_ever_closed_leaves_the_abort_the_executors_own():
     world = world_tests.World(bucket=(500.0, 500.0), pickup=(40.0, 30.0))
     flown, context = mission(time_budget_s=20.0), Context(world)
