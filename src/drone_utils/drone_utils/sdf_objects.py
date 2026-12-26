@@ -394,6 +394,7 @@ def spawn_sdf(
 
 _WHITE = "0.95 0.95 0.95 1"
 _PLATE_BLACK = "0.05 0.05 0.05 1"
+_DIGIT_BLACK = "0.02 0.02 0.02 1"  # _build_digit_sdf's segments
 _X_GREEN = "0 0.627 0 1"          # tools/synth_targets.py XMat.color (0, 160, 0)
 _BUCKET_ORANGE = "0.922 0.431 0.078 1"  # tools/synth_targets.py bucket_color (235, 110, 20)
 
@@ -415,20 +416,29 @@ def _flat_link(name: str, x: float, y: float, z: float, yaw: float, sx: float, s
     )
 
 
-def build_marker_sdf(model_name: str, size: float = 0.6, digit=None) -> str:
+def build_marker_sdf(model_name: str, size: float = 0.6, digit=None, centred: bool = False) -> str:
     """Build SDF for a 2027 localisation marker: a black-and-white X plate with
-    its digit centred on the X.
+    its digit in the right-hand white triangle and a line under it, as the
+    2027 rules draw it (Rev 1, page 15).
 
     Numbered markers are 0.6 m; the four boundary markers are 1.2 m and carry
-    no digit (``digit=None``). The digit is the same seven-segment style as
-    ``build_bw_target_sdf``, on a white field over the crossing point, with
-    no underline. The model's +y is the top of the digit; the scenario gives
-    the marker its heading through the model pose.
+    no digit (``digit=None``). The digit and its underline are the boxes
+    ``build_bw_target_sdf`` draws, at this marker's size: the same
+    seven-segment style, in the same place. The digit being to one side is
+    what says which way up the marker is (a 6 from a 9). The model's +y is
+    the top of the digit and +x its side of the plate; the scenario gives the
+    marker its heading through the model pose.
+
+    ``centred=True`` draws the layout this model had before the rules' page
+    was read: the digit on a white field over the crossing point, with no
+    underline and nothing to say which way up. It is kept so that the digit
+    reader's centred layout has a model to be tested on.
 
     Args:
         model_name: Name for the model.
         size:       Side length in metres.
         digit:      0-9, or None for a boundary marker.
+        centred:    Draw the digit on the X instead of beside it.
     """
     if size <= 0.0:
         raise ValueError(f"marker size must be positive, got {size}")
@@ -453,10 +463,15 @@ def build_marker_sdf(model_name: str, size: float = 0.6, digit=None) -> str:
             strips += _flat_link(f"{side}_strip_{i}", 0.0, sign * y_pos, strips_z, 0.0, width, strip_height, _PLATE_BLACK)
 
     number = ""
-    if digit is not None:
+    if digit is not None and centred:
         digit_size = size * 0.5
         number = _flat_link("digit_field", 0.0, 0.0, field_z, 0.0, digit_size * 0.6, digit_size, _WHITE)
         number += _build_digit_sdf(digit, 0.0, 0.0, digit_size, digit_z)
+    elif digit is not None:
+        # build_bw_target_sdf's numbers: the digit in the right-hand white triangle, and the line under it.
+        digit_x, digit_y, digit_size = half * 0.65, -half * 0.05, size * 0.42
+        number = _build_digit_sdf(digit, digit_x, digit_y, digit_size, digit_z)
+        number += _flat_link("underline", digit_x, digit_y - digit_size * 0.75, digit_z, 0.0, size * 0.18, size * 0.025, _DIGIT_BLACK)
 
     return (
         f"<sdf version='1.7'>"

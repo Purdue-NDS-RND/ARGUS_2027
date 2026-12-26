@@ -16,21 +16,26 @@ import synth_targets  # noqa: E402
 from argus_localisation import digit_reader as dr  # noqa: E402
 
 
-def marker(digit, rotation_deg=0.0, tilt=(0.0, 0.0), mpp=0.0045, blur=0.0, noise=0.0, size=260, seed=0, background="noise", brightness=1.0, plate=False, marker_m=0.6):
+def marker(digit, rotation_deg=0.0, tilt=(0.0, 0.0), mpp=0.0045, blur=0.0, noise=0.0, size=260, seed=0, background="noise", brightness=1.0, plate=False, marker_m=0.6, centred=False):
     """A crop with a marker (133 px across at 4.5 mm a pixel, the 4K frame's scale from 35 ft) and its truth.
 
-    The 2027 marker (digit centred on the X) unless `plate`, which is last year's (digit in the right-hand triangle).
+    The 2027 marker as the rules draw it (digit in the right-hand white triangle, underlined), unless `centred`
+    (its digit on the X: the model the sim had first) or `plate`, which is last year's 0.61 m plate.
     """
     options = synth_targets.RenderOptions(
         width=size, height=size, mpp=mpp, rotation_deg=rotation_deg, tilt_deg=tilt, blur_sigma_px=blur, noise_sigma=noise, background=background, supersample=2, brightness=brightness
     )
-    target = synth_targets.NumberedMarker(digit=digit) if plate else synth_targets.SurveyMarker(digit=digit, size_m=marker_m)
+    target = synth_targets.NumberedMarker(digit=digit) if plate else synth_targets.SurveyMarker(digit=digit, size_m=marker_m, centred=centred)
     image, truth = synth_targets.render(target, options, seed=seed)
     return SimpleNamespace(image=image, origin=(0, 0)), truth
 
 
-def reader(layout=dr.LAYOUT_2027, **settings):
+def reader(layout=dr.LAYOUT_RULES, **settings):
     return dr.DigitReader(dr.TemplateDigitClassifier(layout), layout=layout, **settings)
+
+
+def centred_reader(**settings):
+    return reader(dr.LAYOUTS["centred_2027"], **settings)
 
 
 def plate_reader(**settings):
@@ -55,18 +60,29 @@ class Scripted:
 
 def test_the_readers_layouts_are_the_ones_the_markers_are_drawn_with():
     assert dr.DIGIT_SEGMENTS == synth_targets.DIGIT_SEGMENTS and dr.PATCH_PX == 64
-    assert dr.DigitReader(dr.TemplateDigitClassifier()).layout is dr.LAYOUT_2027 and dr.TemplateDigitClassifier().layout is dr.LAYOUT_2027  # this year's marker is the default
-    assert not dr.LAYOUT_2027.side_cue and dr.LAYOUT_2026.side_cue and set(dr.LAYOUTS) == {"x_2027", "plate_2026"}
+    # The default is the rules' marker, whose digit is to one side: the reader and the stand-in made with no layout have it.
+    assert dr.DigitReader(dr.TemplateDigitClassifier()).layout is dr.LAYOUT_RULES and dr.TemplateDigitClassifier().layout is dr.LAYOUT_RULES
+    assert dr.LAYOUT_RULES.side_cue and dr.LAYOUT_2026.side_cue and not dr.LAYOUT_CENTRED.side_cue
+    # Every layout is there by its name, the centred one among them.
+    assert dr.LAYOUTS == {"rules_2027": dr.LAYOUT_RULES, "centred_2027": dr.LAYOUT_CENTRED, "plate_2026": dr.LAYOUT_2026}
     for layout, drawn, half in (
-        (dr.LAYOUT_2027, synth_targets.SurveyMarker(digit=8).rects()[-7:], 0.3),  # the seven segments of an 8, in metres
+        (dr.LAYOUT_RULES, synth_targets.SurveyMarker(digit=8).rects()[-8:-1], 0.3),  # the seven segments of an 8, in metres; the underline is last
+        (dr.LAYOUT_CENTRED, synth_targets.SurveyMarker(digit=8, centred=True).rects()[-7:], 0.3),
         (dr.LAYOUT_2026, synth_targets.NumberedMarker(digit=8).rects()[-8:-1], 0.305),
     ):
         for rect, (cx, cy, width, height) in zip(drawn, layout.segment_rects()):
             assert (rect.cx / half, rect.cy / half, rect.w / half, rect.h / half) == pytest.approx((cx, cy, width, height), abs=1.0e-9)
 
 
-@pytest.mark.parametrize("digit", [0, 1, 2, 3, 4, 5, 7, 8])
-def test_every_digit_but_six_and_nine_is_read_from_this_years_marker_seen_from_above(digit):
+def test_the_thresholds_are_the_ones_the_reader_had():
+    """The layout changed and no line the reader draws did."""
+    assert (dr.MIN_CONFIDENCE, dr.MIN_SIDE_PX, dr.MIN_SEGMENT_MATCH, dr.FIELD_GREY_MARGIN) == (0.9, 24.0, 0.5, 10.0)
+    assert (dr.MAX_CROPS_PER_FRAME, dr.MAX_CROP_SIDE_PX, dr.READ_BUDGET_S, dr.WARP_GRID) == (6, 512, 0.03, 9)
+    assert reader().min_confidence == 0.9
+
+
+@pytest.mark.parametrize("digit", range(10))
+def test_every_digit_is_read_from_this_years_marker_seen_from_above(digit):
     crop, truth = marker(digit)
     reading = reader().read(crop)
     assert reading.digit == digit and reading.confidence > 0.95 and not reading.abstained and reading.reason == ""
@@ -77,16 +93,43 @@ def test_every_digit_but_six_and_nine_is_read_from_this_years_marker_seen_from_a
     assert max(min(np.linalg.norm(true - corner, axis=1)) for corner in found) < 2.5
 
 
-@pytest.mark.parametrize("rotation", [0.0, 37.0, 90.0, 123.0, 180.0, 200.0, 270.0, 333.0])
-def test_this_years_marker_is_read_whichever_way_it_lies_and_a_six_or_nine_is_not_guessed(rotation):
-    """The X's arms give the quarter turn and nothing says which of the two ways up: a digit that reads one way
-    only, or the same both ways, is answered; a 6 or a 9 is left to the vote, its probability split between the two."""
+HEADINGS = [0.0, 37.0, 90.0, 123.0, 180.0, 200.0, 270.0, 333.0]
+
+
+@pytest.mark.parametrize("digit", [6, 9])
+@pytest.mark.parametrize("rotation", HEADINGS)
+def test_a_six_and_a_nine_are_each_read_at_eight_headings(digit, rotation):
+    """The rules' marker has its digit in the right-hand white triangle: that says which way up it is, and a 6
+    turned half round is still a 6. The reader is the one the node makes: no layout given."""
+    crop, _truth = marker(digit, rotation_deg=rotation)
+    read = dr.DigitReader(dr.TemplateDigitClassifier())
+    reading = read.read(crop)
+    assert reading.digit == digit and reading.confidence > 0.95 and reading.reason == "", (digit, rotation, reading)
+    other = 15 - digit
+    assert reading.log_probabilities[digit] > reading.log_probabilities[other] + 1.0  # and the vote is not told "6 or 9"
+    assert (read.read_count, read.abstained_count) == (1, 0)
+
+
+@pytest.mark.parametrize("rotation", HEADINGS)
+def test_every_other_digit_is_read_from_this_years_marker_whichever_way_it_lies(rotation):
     read = reader()
     for digit in (0, 1, 2, 3, 4, 5, 7, 8):
         crop, _truth = marker(digit, rotation_deg=rotation)
         assert read.read(crop).digit == digit, (digit, rotation)
+
+
+@pytest.mark.parametrize("rotation", HEADINGS)
+def test_the_centred_marker_is_read_whichever_way_it_lies_and_a_six_or_nine_is_not_guessed(rotation):
+    """The layout with the digit on the X, kept by its name. The X's arms give the quarter turn and nothing says
+    which of the two ways up: a digit that reads one way only, or the same both ways, is answered; a 6 or a 9 is
+    left to the vote, its probability split between the two."""
+    read = centred_reader()
+    assert read.layout.name == "centred_2027" and not read.layout.side_cue
+    for digit in (0, 1, 2, 3, 4, 5, 7, 8):
+        crop, _truth = marker(digit, rotation_deg=rotation, centred=True)
+        assert read.read(crop).digit == digit, (digit, rotation)
     for digit in (6, 9):
-        crop, _truth = marker(digit, rotation_deg=rotation)
+        crop, _truth = marker(digit, rotation_deg=rotation, centred=True)
         reading = read.read(crop)
         assert reading.digit is None and "a 6 or a 9" in reading.reason and reading.confidence == 0.5
         assert math.exp(reading.log_probabilities[6]) == pytest.approx(0.5, abs=1.0e-4) and math.exp(reading.log_probabilities[9]) == pytest.approx(0.5, abs=1.0e-4)
@@ -102,30 +145,34 @@ def test_a_marker_with_its_own_cue_settles_six_against_nine(rotation):
 
 
 def test_all_four_quarter_turns_go_to_the_classifier_and_the_two_the_x_allows_decide():
-    crop, _truth = marker(8)
+    crop, _truth = marker(8, centred=True)  # the layout with no cue: the two ways up are compared
+
+    def uncued(classifier):
+        return dr.DigitReader(classifier, layout=dr.LAYOUT_CENTRED)
+
     # One way up is sure, the other is not: that way is the reading. (Turns are asked in order 0, 1, 2, 3.)
     one_way = Scripted((3, 0.2), (1, 0.2), (3, 0.97), (1, 0.2))
-    reading = dr.DigitReader(one_way).read(crop)
+    reading = uncued(one_way).read(crop)
     assert one_way.asked == 4 and reading.digit == 3 and reading.quarter_turns in (2, 3)
     # Both ways up are sure of the same digit: that digit.
-    assert dr.DigitReader(Scripted((2, 0.95), (1, 0.2), (2, 0.99), (1, 0.2))).read(crop).digit == 2
+    assert uncued(Scripted((2, 0.95), (1, 0.2), (2, 0.99), (1, 0.2))).read(crop).digit == 2
     # Sure of a 6 one way and of a 9 the other: not answered, and the vote is told "6 or 9".
-    either = dr.DigitReader(Scripted((6, 0.99), (1, 0.2), (9, 0.99), (1, 0.2))).read(crop)
+    either = uncued(Scripted((6, 0.99), (1, 0.2), (9, 0.99), (1, 0.2))).read(crop)
     assert either.digit is None and "a 6 or a 9" in either.reason and either.log_probabilities == dr.six_or_nine()
     assert sum(math.exp(v) for v in either.log_probabilities) == pytest.approx(1.0)
     # Sure of a 6 one way and of nothing the other: still a 6 or a 9. The other way up it would be a 9.
-    assert "a 6 or a 9" in dr.DigitReader(Scripted((6, 0.99), (1, 0.2), (9, 0.5), (1, 0.2))).read(crop).reason
+    assert "a 6 or a 9" in uncued(Scripted((6, 0.99), (1, 0.2), (9, 0.5), (1, 0.2))).read(crop).reason
     # Sure of two other digits: not answered.
-    assert "one way up" in dr.DigitReader(Scripted((3, 0.99), (1, 0.2), (4, 0.99), (1, 0.2))).read(crop).reason
+    assert "one way up" in uncued(Scripted((3, 0.99), (1, 0.2), (4, 0.99), (1, 0.2))).read(crop).reason
     # Only a quarter-turned reading is sure: the arms and the digit disagree, and nothing is answered.
-    sideways = dr.DigitReader(Scripted((3, 0.3), (7, 0.99), (3, 0.3), (1, 0.2))).read(crop)
+    sideways = uncued(Scripted((3, 0.3), (7, 0.99), (3, 0.3), (1, 0.2))).read(crop)
     assert sideways.digit is None and "disagree" in sideways.reason
     # Neither way is sure: no answer, and the better way's probabilities are kept.
-    unsure = dr.DigitReader(Scripted((3, 0.6), (1, 0.2), (3, 0.4), (1, 0.2))).read(crop)
+    unsure = uncued(Scripted((3, 0.6), (1, 0.2), (3, 0.4), (1, 0.2))).read(crop)
     assert unsure.digit is None and unsure.confidence == pytest.approx(0.6) and "under 0.9" in unsure.reason
     # A 6 that is not sure, read better one way up than the other: no answer, and the reading does not lean to
     # the 6 over the 9. (The gate's flights: such leanings added up over a track's sightings to a wrong 9.)
-    leaning = dr.DigitReader(Scripted((6, 0.7), (1, 0.2), (9, 0.3), (1, 0.2))).read(crop)
+    leaning = uncued(Scripted((6, 0.7), (1, 0.2), (9, 0.3), (1, 0.2))).read(crop)
     assert leaning.digit is None and leaning.log_probabilities[6] == pytest.approx(leaning.log_probabilities[9])
     assert math.exp(leaning.log_probabilities[6]) == pytest.approx((0.7 + 0.3 / 9.0) / 2.0) and sum(math.exp(v) for v in leaning.log_probabilities) == pytest.approx(1.0)
     # With the marker's own cue the cued turn is the reading, whatever another turn says.
@@ -134,6 +181,11 @@ def test_all_four_quarter_turns_go_to_the_classifier_and_the_two_the_x_allows_de
     assert dr.DigitReader(cued, layout=dr.LAYOUT_2026).read(plate).digit == 5 and cued.asked == 4
     told = dr.DigitReader(Scripted((6, 0.7), (1, 0.2), (9, 0.3), (1, 0.2)), layout=dr.LAYOUT_2026).read(plate)
     assert told.log_probabilities[6] > told.log_probabilities[9] + 1.0  # a marker that says which way up keeps its 6 a 6
+    # This year's marker is such a marker, and the reader made with no layout reads it so.
+    rules, _truth = marker(8, rotation_deg=180.0)
+    cued = Scripted((5, 0.95), (7, 0.99), (2, 0.99), (7, 0.99))
+    reading = dr.DigitReader(cued).read(rules)
+    assert reading.digit == 5 and cued.asked == 4 and reading.quarter_turns == 2
 
 
 def test_the_marker_is_read_tilted_blurred_noisy_dim_and_bright():
@@ -167,10 +219,15 @@ def test_the_reader_abstains_and_says_why():
 
 def test_a_plate_with_no_digit_is_not_answered():
     """The spec audit: with no segment dark, "1" used to be the nearest pattern. A boundary marker has the X and no digit."""
-    for rotation in (0.0, 25.0, 90.0):
+    for rotation in (0.0, 25.0, 90.0, 180.0):
         bare, _ = marker(None, rotation_deg=rotation, size=400, marker_m=1.2)
-        reading = reader().read(bare)
-        assert reading.digit is None and reading.confidence == pytest.approx(0.1), (rotation, reading)
+        for read in (reader(), centred_reader(), dr.DigitReader(dr.TemplateDigitClassifier())):
+            reading = read.read(bare)
+            assert reading.digit is None and reading.confidence == pytest.approx(0.1), (rotation, read.layout.name, reading)
+    boxed = SimpleNamespace(image=bare.image, origin=(0, 0), detection=SimpleNamespace(class_id="boundary_marker", score=0.9))
+    read = reader()
+    (left,) = read.read_all([boxed])
+    assert left.digit is None and left.reason == "a boundary marker has no digit" and (read.read_count, read.abstained_count) == (0, 0)
     classifier = dr.TemplateDigitClassifier()
     stood = dr.upright(dr.warp_to_patch(bare.image, dr.find_corners(bare.image)))[0]
     assert np.exp(classifier.log_probabilities(stood)) == pytest.approx(np.full(10, 0.1))
@@ -216,17 +273,20 @@ def _score(read, count, seed, **drawn):
 def test_precision_and_coverage_on_a_few_hundred_synthetic_markers():
     """The spec's line is 99% precision at 90% coverage on a field day; this is the stand-in on its own synthetic styles.
 
-    This year's marker model has no cue for 6 against 9, so those two are not answered from one crop: the
-    lines are met on the other eight digits, and no 6 or 9 is guessed. The marker with a cue meets them on all ten.
+    This year's marker, with its digit to one side, meets the lines on all ten digits, as last year's plate
+    does. The centred layout has no cue for 6 against 9, so those two are not answered from one crop: it meets
+    the lines on the other eight digits, and no 6 or 9 is guessed.
     """
     count = 150
-    tally = _score(reader(), count, seed=11)
+    for read, drawn in ((reader(), {}), (plate_reader(), {"plate": True})):
+        tally = _score(read, count, seed=11, **drawn)
+        answered = tally["right"] + tally["wrong"]
+        assert answered >= 0.9 * count and tally["right"] >= 0.99 * answered, (read.layout.name, tally)
+        assert tally["six_nine"] > 20 and tally["six_nine_left"] == 0, (read.layout.name, tally)
+    tally = _score(centred_reader(), count, seed=11, centred=True)
     answered = tally["right"] + tally["wrong"]
     assert tally["others_answered"] >= 0.9 * tally["others"] and tally["right"] >= 0.99 * answered, tally
     assert tally["six_nine"] > 20 and tally["six_nine_left"] >= 0.9 * tally["six_nine"] and answered == tally["others_answered"], tally
-    tally = _score(plate_reader(), count, seed=11, plate=True)
-    answered = tally["right"] + tally["wrong"]
-    assert answered >= 0.9 * count and tally["right"] >= 0.99 * answered, tally
 
 
 def test_with_a_camera_model_the_corners_go_through_the_lens_first():

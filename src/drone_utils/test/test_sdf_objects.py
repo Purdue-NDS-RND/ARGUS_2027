@@ -63,40 +63,69 @@ def test_marker_is_a_static_plate_of_the_given_size(size):
     assert len(marker.findall("link/collision")) == 1  # only the plate collides
 
 
+def _boxes(marker: ET.Element, names) -> list:
+    """(name, x, y, width, height) of the links whose names start with one of `names`."""
+    return sorted((link.get("name"), *[round(v, 6) for v in pose(link)[:2] + box(link)[:2]]) for link in marker.findall("link") if link.get("name").startswith(tuple(names)))
+
+
 @pytest.mark.parametrize("digit", range(10))
-def test_marker_digit_is_centred_on_the_plate(digit):
-    marker = model(build_marker_sdf("m", size=0.6, digit=digit))
+def test_marker_digit_is_in_the_right_hand_white_triangle_and_underlined(digit):
+    """The 2027 rules, Rev 1, page 15: the digit is in the right-hand white triangle, with a line under it."""
+    size, half = 0.6, 0.3
+    marker = model(build_marker_sdf("m", size=size, digit=digit))
     segments = links(marker, "seg_")
     assert len(segments) == SEGMENTS[digit]
-    # The outline of the lit segments: centred left to right for every digit
-    # that lights both sides, and the digit's own box is centred on the plate.
-    field = marker.find("link[@name='digit_field']")
-    assert pose(field)[:2] == pytest.approx([0.0, 0.0])
-    half_w, half_h = box(field)[0] / 2, box(field)[1] / 2
+    assert marker.find("link[@name='digit_field']") is None  # nothing over the crossing
+    strips = links(marker, "top_strip_") + links(marker, "bottom_strip_")
+    assert len(strips) == 20
+
+    def on_black(x, y):
+        return any(abs(x - pose(strip)[0]) < box(strip)[0] / 2 and abs(y - pose(strip)[1]) < box(strip)[1] / 2 for strip in strips)
+
     for segment in segments:
         x, y = pose(segment)[:2]
         w, h = box(segment)[:2]
-        assert abs(x) + w / 2 <= half_w + 1e-9 and abs(y) + h / 2 <= half_h + 1e-9
-    if digit == 8:
-        xs = [pose(s)[0] for s in segments]
-        ys = [pose(s)[1] for s in segments]
-        assert min(xs) == pytest.approx(-max(xs)) and min(ys) == pytest.approx(-max(ys))
+        assert 0.0 < x - w / 2 and x + w / 2 < half and abs(y) + h / 2 < half  # right of the centre, on the plate
+        # Every corner of every segment is on white: the digit is inside the right-hand triangle.
+        assert not any(on_black(x + sx * w / 2, y + sy * h / 2) for sx in (-1, 1) for sy in (-1, 1))
+        assert all(pose(segment)[2] > pose(strip)[2] for strip in strips)
+    (underline,) = links(marker, "underline")
+    x, y = pose(underline)[:2]
+    w, h = box(underline)[:2]
+    assert w > 4 * h and x + w / 2 < half and y - h / 2 > -half
+    assert y + h / 2 < min(pose(s)[1] - box(s)[1] / 2 for s in links(model(build_marker_sdf("m", size=size, digit=8)), "seg_"))  # under the digit
+    assert x == pytest.approx(pose(model(build_marker_sdf("m", size=size, digit=8)).find("link[@name='seg_g']"))[0])  # and centred under it
 
 
-def test_marker_has_the_black_x_triangles_under_the_digit_field():
-    marker = model(build_marker_sdf("m", size=0.6, digit=5))
+@pytest.mark.parametrize("digit", range(10))
+def test_marker_digit_and_underline_are_where_build_bw_target_sdf_draws_them(digit):
+    """Last year's plate already has the rules' layout: at the same size the two models' digits are the same boxes."""
+    for size in (0.61, 0.6):
+        ours = model(build_marker_sdf("m", size=size, digit=digit))
+        plate = model(build_bw_target_sdf("p", size=size, digit=digit))
+        assert len(_boxes(ours, ("seg_", "underline"))) == SEGMENTS[digit] + 1
+        assert _boxes(ours, ("seg_", "underline", "top_strip_", "bottom_strip_")) == _boxes(plate, ("seg_", "underline", "top_strip_", "bottom_strip_"))
+
+
+def test_marker_with_its_digit_centred_is_still_drawn_when_asked_for():
+    """The layout the sim had before the rules' page was read: kept so that the reader's centred layout has a model."""
+    marker = model(build_marker_sdf("m", size=0.6, digit=8, centred=True))
+    field = marker.find("link[@name='digit_field']")
+    assert pose(field)[:2] == pytest.approx([0.0, 0.0]) and links(marker, "underline") == []
+    segments = links(marker, "seg_")
+    xs, ys = [pose(s)[0] for s in segments], [pose(s)[1] for s in segments]
+    assert len(segments) == 7 and min(xs) == pytest.approx(-max(xs)) and min(ys) == pytest.approx(-max(ys))
     strips = links(marker, "top_strip_") + links(marker, "bottom_strip_")
-    assert len(strips) >= 10
-    field_z = pose(marker.find("link[@name='digit_field']"))[2]
-    assert all(pose(strip)[2] < field_z for strip in strips)
-    assert all(pose(segment)[2] > field_z for segment in links(marker, "seg_"))
-    assert links(marker, "underline") == []  # the 2027 design has no underline
+    assert all(pose(strip)[2] < pose(field)[2] < pose(segment)[2] for strip in strips for segment in segments)
 
 
-def test_marker_without_a_digit_is_a_boundary_marker():
-    marker = model(build_marker_sdf("boundary_1", size=1.2, digit=None))
-    assert links(marker, "seg_") == []
+@pytest.mark.parametrize("centred", [False, True])
+def test_marker_without_a_digit_is_a_boundary_marker(centred):
+    marker = model(build_marker_sdf("boundary_1", size=1.2, digit=None, centred=centred))
+    assert box(marker.find("link[@name='base']"))[:2] == pytest.approx([1.2, 1.2])
+    assert links(marker, "seg_") == [] and links(marker, "underline") == []
     assert marker.find("link[@name='digit_field']") is None
+    assert len(links(marker, "top_strip_") + links(marker, "bottom_strip_")) == 20  # the X and nothing else
 
 
 def test_marker_refuses_a_bad_digit_or_size():

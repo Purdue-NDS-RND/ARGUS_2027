@@ -3,7 +3,8 @@
 
   python3 tools/digit_reader_eval.py --n 1000 --seed 1                  # synthetic 2027 markers, the template stand-in
   python3 tools/digit_reader_eval.py --n 500 --mpp 0.0136               # 44 px markers: the sim's 1280 x 720 camera from 35 ft
-  python3 tools/digit_reader_eval.py --n 500 --layout plate_2026        # last year's plate, which has a cue for 6 against 9
+  python3 tools/digit_reader_eval.py --n 500 --layout centred_2027      # the digit on the X: no cue for 6 against 9
+  python3 tools/digit_reader_eval.py --n 500 --layout plate_2026        # last year's 0.61 m plate
   python3 tools/digit_reader_eval.py --crops <folder> --model digits.onnx   # the spec's test: labelled field crops, the trained classifier
 
 Synthetic (the default): it draws numbered markers with tools/synth_targets.py
@@ -59,6 +60,8 @@ CROP_MARGIN = 0.15  # the pipeline's: this share of the box added on each side
 DEFAULT_MPP = (0.0042, 0.0052)  # metres a pixel: the 4K frame from 30 to 37 ft
 LABELS_FILE = "labels.csv"
 UNREADABLE = "unreadable"  # DAT-08's label for a crop nobody can read
+DEFAULT_LAYOUT = "rules_2027"  # the reader's own default (digit_reader.LAYOUT_RULES); a test holds the two together
+LAYOUT_NAMES = ("rules_2027", "centred_2027", "plate_2026")  # digit_reader.LAYOUTS
 
 
 def crop_of(image, corners_px, margin: float = CROP_MARGIN):
@@ -82,7 +85,7 @@ def synthetic_crops(count: int, seed: int, mpp, layout_name: str, max_tilt_deg: 
     rng = np.random.default_rng(seed)
     for index in range(count):
         digit = int(rng.integers(10))
-        target = synth_targets.NumberedMarker(digit=digit) if layout_name == "plate_2026" else synth_targets.SurveyMarker(digit=digit)
+        target = synth_targets.NumberedMarker(digit=digit) if layout_name == "plate_2026" else synth_targets.SurveyMarker(digit=digit, centred=layout_name == "centred_2027")
         scale = float(rng.uniform(low, high))
         size = int(target.size_m / scale * 2.0) + 40  # room for the marker at any rotation, and field round it
         options = synth_targets.RenderOptions(
@@ -127,7 +130,7 @@ def labelled_crops(folder: Path) -> Iterator[Tuple[Any, Optional[int]]]:
             yield SimpleNamespace(image=image, origin=(0, 0)), digit
 
 
-def make_reader(layout_name: str = "x_2027", model: Optional[Path] = None, min_confidence: float = 0.9):
+def make_reader(layout_name: str = DEFAULT_LAYOUT, model: Optional[Path] = None, min_confidence: float = 0.9):
     """The reader the node makes: the ONNX classifier at `model`, or with none the template stand-in."""
     from argus_localisation import digit_reader
 
@@ -223,7 +226,7 @@ def summary(report: dict) -> List[str]:
     return lines
 
 
-def evaluate(count: int = 1000, seed: int = 1, mpp=DEFAULT_MPP, layout: str = "x_2027", model: Optional[Path] = None, crops: Optional[Path] = None, min_confidence: float = 0.9, max_tilt_deg: float = 12.0, max_blur_px: float = 1.0) -> dict:
+def evaluate(count: int = 1000, seed: int = 1, mpp=DEFAULT_MPP, layout: str = DEFAULT_LAYOUT, model: Optional[Path] = None, crops: Optional[Path] = None, min_confidence: float = 0.9, max_tilt_deg: float = 12.0, max_blur_px: float = 1.0) -> dict:
     reader = make_reader(layout, model, min_confidence)
     if crops is not None:
         report = score(reader, labelled_crops(Path(crops)))
@@ -241,7 +244,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--n", type=int, default=1000)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--mpp", type=float, nargs="+", default=list(DEFAULT_MPP), help="metres a pixel: one value, or a range (default: the 4K frame from 30 to 37 ft)")
-    parser.add_argument("--layout", choices=["x_2027", "plate_2026"], default="x_2027", help="the marker's layout: this year's (digit centred on the X) or last year's plate")
+    parser.add_argument(
+        "--layout",
+        choices=list(LAYOUT_NAMES),
+        default=DEFAULT_LAYOUT,
+        help="the marker's layout: this year's as the rules draw it (digit in the right-hand white triangle, underlined), the one with its digit centred on the X, or last year's plate",
+    )
     parser.add_argument("--model", type=Path, help="the trained classifier's ONNX file (default: the template stand-in)")
     parser.add_argument("--crops", type=Path, help=f"a folder of labelled crops with a {LABELS_FILE} of file,digit lines, instead of synthetic markers")
     parser.add_argument("--max-tilt", type=float, default=12.0)
