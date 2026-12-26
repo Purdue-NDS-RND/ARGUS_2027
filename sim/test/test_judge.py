@@ -190,7 +190,7 @@ def visit(waypoints, speed=5.0, start=(0.0, 0.0, 0.0), offsets=None, t0=0.0):
 def test_waypoint_navigation_scores_every_waypoint_reached_in_order():
     score = judge_run("waypoint_navigation", record(flight(visit(WAYPOINTS))), truth(waypoints=WAYPOINTS))
     assert score["details"]["hit"] == 7
-    assert score["base_points"] == pytest.approx(7.0)
+    assert score["base_points"] == pytest.approx(10.0)
     assert all(wp["closest_m"] < 0.2 for wp in score["details"]["waypoints"])
 
 
@@ -200,7 +200,22 @@ def test_waypoint_navigation_misses_a_waypoint_passed_just_outside_one_metre():
     hits = [wp["hit"] for wp in score["details"]["waypoints"]]
     assert hits == [True, True, False, True, True, True, True]
     assert score["details"]["waypoints"][2]["closest_m"] == pytest.approx(1.2, abs=0.05)
-    assert score["base_points"] == pytest.approx(6.0)
+    assert score["base_points"] == pytest.approx(10.0 - 0.2, abs=0.05)
+
+
+def test_waypoint_navigation_scores_the_rules_worked_example():
+    """Rules Rev 1, page 13: four waypoints within 1 m and three at 1.5 m lose 0.5 + 0.5 + 0.5, for 8.5."""
+    rec = record(flight(visit(WAYPOINTS, offsets={i: (0.0, 0.0, 1.5) for i in (1, 3, 5)})))
+    score = judge_run("waypoint_navigation", rec, truth(waypoints=WAYPOINTS))
+    assert score["details"]["hit"] == 4
+    assert score["base_points"] == pytest.approx(8.5, abs=0.05)
+    assert [wp["deducted"] for wp in score["details"]["waypoints"]] == pytest.approx([0, 0.5, 0, 0.5, 0, 0.5, 0], abs=0.02)
+
+
+def test_waypoint_navigation_never_goes_below_zero_and_no_waypoints_score_nothing():
+    far = record(flight(visit(WAYPOINTS, offsets={i: (0.0, 0.0, 10.0) for i in range(7)})))
+    assert judge_run("waypoint_navigation", far, truth(waypoints=WAYPOINTS))["base_points"] == 0.0
+    assert judge_run("waypoint_navigation", far, truth(waypoints=[]))["base_points"] == 0.0
 
 
 def test_waypoint_navigation_tolerance_is_3d_by_default_and_2d_on_request():
@@ -216,6 +231,9 @@ def test_waypoint_navigation_does_not_count_a_waypoint_visited_out_of_order():
     hits = [wp["hit"] for wp in score["details"]["waypoints"]]
     # wp2 was passed before wp1 and never again.
     assert hits == [True, False, True, True, True, True, True]
+    # The points go by the least distance of the whole flight: the course is the team's own (rules, page 13).
+    assert score["details"]["waypoints"][1]["distance_m"] < 0.2
+    assert score["base_points"] == pytest.approx(10.0)
 
 
 # --- time trial -----------------------------------------------------------
@@ -306,7 +324,8 @@ def localise(rows, rec=None, merged=None, settings=None):
 
 def test_localisation_perfect_list_scores_every_marker():
     score = localise(PERFECT)
-    assert score["base_points"] == pytest.approx(4.0)
+    assert score["base_points"] == pytest.approx(14.0)
+    assert score["points"] == pytest.approx(17.5)  # with the autonomy bonus
     assert score["details"]["correct"] == 4
     assert score["details"]["min_height_m"] == pytest.approx(10.67, abs=0.01)
 
@@ -314,7 +333,7 @@ def test_localisation_perfect_list_scores_every_marker():
 def test_localisation_position_within_tolerance_counts_and_error_is_reported():
     rows = [(3, 41.5, 20.0)] + PERFECT[1:]
     score = localise(rows)
-    assert score["base_points"] == pytest.approx(4.0)
+    assert score["base_points"] == pytest.approx(14.0)
     assert max(score["details"]["errors_m"]) == pytest.approx(1.5, abs=0.02)
 
 
@@ -322,30 +341,42 @@ def test_localisation_wrong_id_costs_half_a_point():
     rows = [(4, 40.0, 20.0)] + PERFECT[1:]
     score = localise(rows)
     assert score["details"]["wrong_id"] == 1
-    assert score["base_points"] == pytest.approx(3.0 - 0.5)
+    assert score["base_points"] == pytest.approx(14.0 - 0.5)
 
 
 def test_localisation_wrong_location_costs_half_a_point():
     rows = [(3, 43.0, 20.0)] + PERFECT[1:]
     score = localise(rows)
     assert score["details"]["wrong_location"] == 1
-    assert score["base_points"] == pytest.approx(3.0 - 0.5)
+    assert score["base_points"] == pytest.approx(14.0 - 0.5)
 
 
 def test_localisation_wrong_id_and_location_costs_a_point():
     rows = [(4, 43.0, 20.0)] + PERFECT[1:]
     score = localise(rows)
     assert score["details"]["both_wrong"] == 1
-    assert score["base_points"] == pytest.approx(3.0 - 1.0)
+    assert (score["details"]["missed"], score["details"]["extra_rows"]) == (0, 0)  # one marker, one point: not once for the row and again for the marker
+    assert score["base_points"] == pytest.approx(14.0 - 1.0)
 
 
-def test_localisation_extra_row_costs_a_point_and_a_missing_marker_scores_nothing():
-    extra = localise(PERFECT + [(5, 50.0, 35.0)])
-    assert extra["details"]["both_wrong"] == 1
-    assert extra["base_points"] == pytest.approx(4.0 - 1.0)
+def test_localisation_unlisted_marker_costs_a_point_as_both_wrong():
     missing = localise(PERFECT[:3])
-    assert missing["details"]["missed"] == 1
-    assert missing["base_points"] == pytest.approx(3.0)
+    assert (missing["details"]["missed"], missing["details"]["both_wrong"]) == (1, 0)
+    assert missing["base_points"] == pytest.approx(14.0 - 1.0)
+    assert localise([])["base_points"] == pytest.approx(14.0 - 4.0)  # a list with no rows: every marker unlisted
+
+
+def test_localisation_row_beyond_the_markers_is_reported_and_costs_nothing_unless_set():
+    """The rules take points off for each object, and an extra row is no object: our reading, a setting."""
+    extra = localise(PERFECT + [(5, 50.0, 35.0)])
+    assert (extra["details"]["extra_rows"], extra["details"]["both_wrong"], extra["details"]["correct"]) == (1, 0, 4)
+    assert extra["base_points"] == pytest.approx(14.0)
+    assert localise(PERFECT + [(5, 50.0, 35.0)], settings={"extra_row_penalty": 1.0})["base_points"] == pytest.approx(13.0)
+
+
+def test_localisation_a_wrong_digit_at_the_right_place_beats_leaving_the_marker_out():
+    guessed, left_out = localise(PERFECT[:3] + [(8, 60.0, 50.0)]), localise(PERFECT[:3])
+    assert guessed["base_points"] - left_out["base_points"] == pytest.approx(0.5)
 
 
 def test_localisation_matching_prefers_the_pairing_with_the_fewest_errors():
@@ -368,7 +399,7 @@ def test_localisation_tolerance_is_a_parameter():
 def test_localisation_between_20_and_25_ft_costs_three_points():
     score = localise(PERFECT, rec=survey(dip=7.0))
     assert score["details"]["min_height_m"] == pytest.approx(7.0, abs=0.01)
-    assert score["base_points"] == pytest.approx(4.0 - 3.0)
+    assert score["base_points"] == pytest.approx(14.0 - 3.0)
 
 
 def test_localisation_below_20_ft_scores_zero():
@@ -391,13 +422,15 @@ def test_localisation_list_must_exist_before_landing():
 
 def test_localisation_merged_list_is_scored_separately():
     score = localise(PERFECT[:2], merged=PERFECT)
-    assert score["base_points"] == pytest.approx(2.0)
-    assert score["details"]["merged"]["points"] == pytest.approx(4.0)
+    assert score["base_points"] == pytest.approx(12.0)
+    assert score["details"]["merged"]["points"] == pytest.approx(14.0)
 
 
 def test_localisation_score_never_goes_below_zero():
-    rows = [(0, 100.0, 100.0), (0, 110.0, 100.0), (0, 120.0, 100.0)]
-    assert localise(rows)["base_points"] == 0.0
+    crowd = [{"name": f"m{i}", "id": i % 10, "e": 31.0 + 2.0 * i, "n": 20.0} for i in range(16)]  # more markers than points
+    nothing = judge_run("localisation", survey(), truth(markers=crowd, survey_area=SURVEY_AREA), None, lists={"list": csv_text([])})
+    assert nothing["base_points"] == 0.0 and nothing["details"]["points"] == 0.0
+    assert localise([], rec=survey(dip=7.0), settings={"max_points": 5.0})["base_points"] == 0.0  # 5 - 4 - 3
 
 
 def test_localisation_rejects_a_list_without_the_judges_header():
@@ -812,11 +845,12 @@ def test_default_settings_are_the_values_in_the_rules():
 
     assert default_settings("waypoint_navigation")["tolerance_m"] == 1.0
     assert default_settings("waypoint_navigation")["dimensions"] == 3
+    assert (default_settings("waypoint_navigation")["max_points"], default_settings("waypoint_navigation")["points_per_metre"]) == (10.0, 1.0)
     assert default_settings("time_trial")["tolerance_m"] == 4.0
     assert (default_settings("time_trial")["points_fastest"], default_settings("time_trial")["points_slowest"]) == (12.0, 8.0)
     loc = default_settings("localisation")
     assert (loc["tolerance_m"], loc["height_penalty_below_m"], loc["height_zero_below_m"]) == (2.0, 7.62, 6.10)
-    assert (loc["wrong_id_penalty"], loc["wrong_location_penalty"], loc["both_wrong_penalty"], loc["height_penalty_points"]) == (0.5, 0.5, 1.0, 3.0)
+    assert (loc["max_points"], loc["wrong_id_penalty"], loc["wrong_location_penalty"], loc["both_wrong_penalty"], loc["height_penalty_points"]) == (14.0, 0.5, 0.5, 1.0, 3.0)
     drop_defaults = default_settings("drop")
     assert (drop_defaults["max_points"], drop_defaults["min_height_m"], drop_defaults["low_release_penalty"], drop_defaults["low_flight_penalty"]) == (14.0, 1.83, 6.0, 6.0)
     delivery = default_settings("delivery")
@@ -841,7 +875,7 @@ def test_time_trial_tolerance_is_four_metres(offset, hit):
     assert score["details"]["waypoints"][3]["hit"] is hit
 
 
-@pytest.mark.parametrize("height, penalty, points", [(7.70, 0.0, 4.0), (7.55, 3.0, 1.0), (6.15, 3.0, 1.0), (6.05, 0.0, 0.0)])
+@pytest.mark.parametrize("height, penalty, points", [(7.70, 0.0, 14.0), (7.55, 3.0, 11.0), (6.15, 3.0, 11.0), (6.05, 0.0, 0.0)])
 def test_localisation_height_bands_are_25_ft_and_20_ft(height, penalty, points):
     score = localise(PERFECT, rec=survey(dip=height))
     assert score["details"]["height_penalty"] == penalty

@@ -15,12 +15,15 @@ COMMON = {
     "airborne_height_m": AIRBORNE_HEIGHT_M,
 }
 
-# Defaults from FEATURES.md, SIM-08. Values the rules have not fixed yet are
-# parameters here so an answer from the organisers is a judge.yaml change.
+# The one place the rules' numbers are kept: tools/score_model.py reads them from here too.
+# They are the 2027 Rules Rev 1, pages 11 to 15, which give 2026's scoring for reference (page 12):
+# 2027's is finalised at registration. When it is, change the numbers here.
+# What the rules do not say (a tolerance, an extra row) is a parameter with our reading as its default.
 MISSIONS = {
     "waypoint_navigation": (
         missions.judge_waypoint_navigation,
-        {"tolerance_m": 1.0, "dimensions": 3, "points_per_waypoint": 1.0, "autonomy_bonus_fraction": 0.0},
+        # points_per_metre is our reading: the rules' text gives no rate, their worked example (page 13) takes 0.5 off for 1.5 m.
+        {"tolerance_m": 1.0, "dimensions": 3, "max_points": 10.0, "points_per_metre": 1.0, "autonomy_bonus_fraction": 0.0},
     ),
     "time_trial": (
         missions.judge_time_trial,
@@ -30,10 +33,11 @@ MISSIONS = {
         missions.judge_localisation,
         {
             "tolerance_m": 2.0,
-            "points_per_marker": 1.0,
+            "max_points": 14.0,
             "wrong_id_penalty": 0.5,
             "wrong_location_penalty": 0.5,
-            "both_wrong_penalty": 1.0,
+            "both_wrong_penalty": 1.0,  # also a marker that is not on the list: our assumption, the rules do not say
+            "extra_row_penalty": 0.0,  # a row beyond the markers: the rules take points off for each object, and it is none (our reading)
             "height_penalty_below_m": TWENTY_FIVE_FEET_M,
             "height_penalty_points": 3.0,
             "height_zero_below_m": TWENTY_FEET_M,
