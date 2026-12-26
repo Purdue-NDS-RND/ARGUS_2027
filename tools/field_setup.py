@@ -15,8 +15,9 @@ the compass bearing of the geofence demonstration's run (OPS-02). From it come, 
   fence.plan, fence.param                 the same fence for a ground station (QGroundControl plan; FENCE_* values)
   waypoints/competition_waypoints.yaml    the waypoint and time-trial route
   sequences/<name>.yaml                   each mission sequence, line for line, with only its coordinates changed
-  summary.txt                             every point's distance and bearing from the takeoff point and its distance
-                                          from the fence, to hold against the organisers' map
+  summary.txt                             every point's coordinates (to hold a sequence file against), its distance and
+                                          bearing from the takeoff point and its distance from the fence, to hold
+                                          against the organisers' map
 
 The checks, before anything is written: the site's own (a fence that closes,
 does not cross itself and acts; the takeoff point inside it; at most 400 ft);
@@ -445,10 +446,10 @@ def fence_param_text(day: Day) -> str:
 
 def summary_text(day: Day) -> str:
     out = [f"{day.name}, {day.date}" + ("" if day.verified else "  (NOT VERIFIED)"), "",
-           f"{'point':<28}{'from takeoff':>14}{'bearing':>10}{'east':>9}{'north':>9}{'inside fence by':>17}"]  # fmt: skip
+           f"{'point':<28}{'latitude':>12}{'longitude':>14}{'from takeoff':>14}{'bearing':>10}{'east':>9}{'north':>9}{'inside fence by':>17}"]  # fmt: skip
     for name, latitude, longitude in points(day):
         facts = _point_facts(day, latitude, longitude)
-        out.append(f"{name:<28}{facts['from_takeoff_m']:>12.1f} m{facts['bearing_deg']:>8.0f} d{facts['east_m']:>7.1f} m{facts['north_m']:>7.1f} m{facts['clearance_m']:>15.1f} m")
+        out.append(f"{name:<28}{latitude:>12.7f}{longitude:>14.7f}{facts['from_takeoff_m']:>12.1f} m{facts['bearing_deg']:>8.0f} d{facts['east_m']:>7.1f} m{facts['north_m']:>7.1f} m{facts['clearance_m']:>15.1f} m")
     if len(day.waypoints) > 1:
         legs = []
         for one, other in zip(day.waypoints, day.waypoints[1:]):

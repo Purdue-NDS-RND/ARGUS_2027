@@ -194,6 +194,7 @@ else
     run_test "" tools/test/test_post_flight.py
     run_test "" tools/test/test_score_model.py
     run_test "" tools/test/test_freeze_check.py
+    run_test "" tools/test/test_rollback_documents.py
     run_test "" tools/test/test_sim_sequence_copies.py
     run_test "" tools/test/test_height_log.py
     run_test "" tools/test/test_ring_fit_try.py

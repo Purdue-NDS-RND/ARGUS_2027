@@ -22,20 +22,38 @@ A code change that cannot wait (a crash found on the field) is the lead's decisi
 
 ## The two ways back
 
+The shipped `package_delivery_live.yaml` holds last year's template coordinates: never fly it by its bare name. Both ways fly the day's generated file. Before either:
+
+1. The aircraft is down and disarmed, and anything still running from the 2027 launch is stopped: Ctrl-C in its terminal; then, on the aircraft's computer, `pgrep -af mission` prints nothing. If it prints a line, reboot that computer (nothing starts a mission at boot). Two executors would command one aircraft.
+2. If the day file was touched since, `tools/field_setup.py` is run again. The operator reads the day's name and date, `target_latitude` and `target_longitude` aloud from the file about to be flown; a second person holds them, digit for digit, against today's date and `targets.delivery` in `field/<name>/summary.txt`. A difference, a `NOT VERIFIED` line or a flag that is `true` stops the flight:
+
+   ```bash
+   grep -iE 'GENERATED|NOT VERIFIED|: *(true|yes|on)\b|target_(lat|long)itude' field/<name>/sequences/package_delivery_live.yaml
+   ```
+
+For a drop, read `package_drop_live` for `package_delivery_live` (sequence and launch file) and `targets.drop` for `targets.delivery`, here and below. The combined and waypoint sequences have no way back written here.
+
 **First: fly the 2026 behaviour from the 2027 workspace.** Every 2027 behaviour is behind a flag, and with none on the nodes run the 2026 code:
 
 ```bash
-python3 tools/go.py --profile comp_2026 --sequence package_delivery_live.yaml --params live_target_mission.yaml \
+python3 tools/go.py --profile comp_2026 --sequence field/<name>/sequences/package_delivery_live.yaml --params live_target_mission.yaml \
     --start-camera mipi --detector target_cv --camera /camera/image=30 --param-dump <today's dump>
 ```
 
-This is the way back from a flag that misbehaves. It takes as long as typing the line. Gate G0 and its re-checks are the proof that flags off is `comp-2026`.
+This is the way back from a flag that misbehaves. `go` takes the day's file by its path with this profile, turns no flag on, and refuses one from a day file that is not verified. Gate G0 and its re-checks are the proof that flags off is `comp-2026`.
 
-**Second: the 2026 workspace.** When the 2027 workspace itself is in doubt (a build that fails, a file half edited, something that misbehaves with every flag off):
+**Second: the 2026 workspace.** When the 2027 workspace itself is in doubt (a build that fails, a file half edited, something that misbehaves with every flag off), from this checkout's folder:
 
 ```bash
 platform/jetson/fallback.sh --check                                  # [ok] clone, at_tag, build
-platform/jetson/fallback.sh launch package_delivery_live.launch.py   # the June 2026 code, from its own build
+platform/jetson/fallback.sh launch package_delivery_live.launch.py \
+    "sequence:=$PWD/field/<name>/sequences/package_delivery_live.yaml"   # the June 2026 code, the day's coordinates
+```
+
+The 2026 launch file takes the day's file by its absolute path, and the 2026 loader ignores its `features:` block. Without `sequence:=` it flies the template. Nothing in the 2026 code looks for `NOT VERIFIED`: step 2 is the only check. The file's gains and heights are this checkout's when it was generated, not June's. This must show the header, the `features:` block, the two coordinates and nothing the lead does not know of:
+
+```bash
+git show comp-2026:src/drone_mission_demo/config/sequences/package_delivery_live.yaml | diff - field/<name>/sequences/package_delivery_live.yaml
 ```
 
 `launch` starts nothing unless the fallback is a clean clone at the tag with a build of that commit, and the boot settings are the 2026 start-up. The 2026 launch files open the camera themselves and expect MAVROS as 2026 started it, and the 2027 stack runs with its own settings, so on an aircraft that was flying 2027 code this is the step that comes first:

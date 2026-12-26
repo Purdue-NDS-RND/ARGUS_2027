@@ -44,7 +44,7 @@ How the team flies a slot. The checklists (`checklists.md`) are the lines read a
 ## Between flights
 
 - A tuned value may change (a config YAML); it is committed with `[tuning: <reason>]` before it is flown. Code does not change (`tools/freeze_check.py`).
-- If a 2027 behaviour misbehaves: fly the profile `comp_2026` (every flag off). If the workspace itself is in doubt: `platform/jetson/fallback.sh launch <2026 launch file>`.
+- If a 2027 behaviour misbehaves: fly the day's file with the profile `comp_2026` (every flag off). If the workspace itself is in doubt: fly it from the 2026 workspace. Both commands, and what is read aloud before them: `docs/ops/freeze_and_rollback.md`.
 - A battery under the preflight's voltage is not flown.
 
 ## What the aircraft will do by itself
