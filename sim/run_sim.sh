@@ -16,6 +16,8 @@ Usage: sim/run_sim.sh [option]
 
   (no option)      Start the sim: build our code, Gazebo, target, camera
                    bridge, SITL and MAVROS. Ctrl+C stops it.
+  --detach         Start the sim in the background and return (needs
+                   HEADLESS=1; sim/run_scenarios.sh uses it). Stop with --down.
   --build          Build (or rebuild) the argus-sim:humble image, then exit
   --shell          Open a shell in the running sim with ROS sourced
   --exec CMD...    Run one command in the running sim with ROS sourced
@@ -24,7 +26,11 @@ Usage: sim/run_sim.sh [option]
 
 Environment: SOFTWARE_RENDERING=1, HEADLESS=1 (no Gazebo window),
 SKIP_BUILD=1 (no colcon build), SPAWN_TARGET=0, WIPE_PARAMS=1 (reset SITL
-parameters once).
+parameters once), SITE=<name in sim/sites, or a site file in the repo> (start
+at that site with its geofence on; default: the 2026 runway world, no fence),
+RUN_DIR=<run folder built by sim/scenario/build.py> (start that scenario's
+world at its site), SIM_TIME=1 (bridge Gazebo's clock to /clock and run the
+bridge and MAVROS on it; then launch missions with use_sim_time:=true).
 EOF
 }
 
@@ -32,6 +38,7 @@ action=up
 case "${1:-}" in
     "") ;;
     --build) action=build ;;
+    --detach) action=detach ;;
     --shell) action=shell ;;
     --exec) action=exec; shift ;;
     --down) action=down ;;
@@ -134,6 +141,40 @@ if [[ $(docker inspect -f '{{.State.Running}}' ardupilot-gz-sim 2>/dev/null) == 
     exit 1
 fi
 
+# SITE: a name in sim/sites or a path to a site file inside the repo (the
+# container sees the repo at the same path, and nothing else of the host).
+export ARGUS_SITE_FILE=
+if [[ -n ${SITE:-} ]]; then
+    site_file=$SITE
+    [[ -f $site_file ]] || site_file="$SIM_DIR/sites/$SITE.yaml"
+    if [[ ! -f $site_file ]]; then
+        echo "ERROR: SITE=$SITE is neither a file nor a name in sim/sites/." >&2
+        exit 2
+    fi
+    site_file=$(realpath -- "$site_file")
+    if [[ $site_file != "$ARGUS_REPO"/* ]]; then
+        echo "ERROR: the site file must be inside the repo: $site_file" >&2
+        exit 2
+    fi
+    export ARGUS_SITE_FILE=$site_file
+fi
+
+# RUN_DIR: a scenario run folder inside the repo (sim/scenario/build.py makes
+# them under sim/.state/runs). Its scenario names the site.
+export ARGUS_RUN_DIR=
+if [[ -n ${RUN_DIR:-} ]]; then
+    if [[ ! -f $RUN_DIR/scenario.json || ! -f $RUN_DIR/world.sdf ]]; then
+        echo "ERROR: RUN_DIR=$RUN_DIR is not a run folder (build one with sim/scenario/build.py)." >&2
+        exit 2
+    fi
+    run_dir=$(realpath -- "$RUN_DIR")
+    if [[ $run_dir != "$ARGUS_REPO"/* ]]; then
+        echo "ERROR: the run folder must be inside the repo: $run_dir" >&2
+        exit 2
+    fi
+    export ARGUS_RUN_DIR=$run_dir
+fi
+
 software=${SOFTWARE_RENDERING:-0}
 case "${software,,}" in
     1|true|yes|on) export SOFTWARE_RENDERING=1 LIBGL_ALWAYS_SOFTWARE=1 ;;
@@ -147,6 +188,11 @@ case "${software,,}" in
         ;;
     *) echo "ERROR: SOFTWARE_RENDERING must be 0 or 1." >&2; exit 2 ;;
 esac
+
+if [[ $action == detach && ${HEADLESS:-0} != 1 ]]; then
+    echo "ERROR: --detach needs HEADLESS=1 (a window cannot outlive this script's display cookie)." >&2
+    exit 2
+fi
 
 XAUTH_FILE=
 if [[ ${HEADLESS:-0} != 1 ]]; then
@@ -190,4 +236,8 @@ else
     echo "Start QGroundControl any time; it connects on UDP 14550."
 fi
 
+if [[ $action == detach ]]; then
+    "${compose[@]}" up --remove-orphans --detach
+    exit 0
+fi
 "${compose[@]}" up --remove-orphans

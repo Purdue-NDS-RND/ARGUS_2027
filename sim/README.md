@@ -175,6 +175,104 @@ Start-up options (environment variables):
 | `SPAWN_TARGET=0` | Don't spawn the delivery target. |
 | `SKIP_BUILD=1` | Don't run colcon at start-up. |
 | `WIPE_PARAMS=1` | Reset SITL's saved parameters once. |
+| `SITE=apollo_xi` | Start at a competition site with its geofence on (below). |
+| `RUN_DIR=<folder>` | Start a scenario's world at its site (`sim/scenario/README.md`). |
+
+## Flying scenarios with nobody watching
+
+`sim/run_scenarios.sh` builds a scenario, starts a fresh sim for it in the background, flies the mission, scores it from Gazebo's true positions and stops the sim. It keeps the laptop awake while it runs.
+
+```bash
+sim/run_scenarios.sh smoke                    # one 2026 delivery flight, about 5 minutes
+sim/run_scenarios.sh delivery/clutter --seeds 1,2,3 --variants off,on
+sim/run_scenarios.sh nightly                  # every scenario, 3 seeds, flags off and on
+sim/run_scenarios.sh --list gates             # show the flights without flying
+```
+
+Suites are in `sim/scenarios/suites.yaml`; scenarios and their file format are in `sim/scenario/README.md`. Variant `off` is every flag false, which is the 2026 behaviour; `on` sets the scenario's flags. Run `smoke` before a pull request that touches missions, CV or the sim, and paste its table under "How I tested it".
+
+It ends with a table of flags off beside flags on, and exit code 0 only if every flight was OK:
+
+```
+| Scenario | Seed | 2026 (flags off) | Points | Result | 2027 (flags on) | Points | Result |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| delivery/baseline | 1 | OK | 16.10 | 0.12 m from the target | not run |  |  |
+```
+
+| Status | Meaning |
+| --- | --- |
+| `OK` | Flown to a disarm on the ground, and scored |
+| `TIMEOUT` | Not over within the scenario's `timeout_s` of sim time; scored as far as it got |
+| `NEVER_ARMED` | The vehicle did not arm within 300 s of sim time |
+| `INVALID` | The result does not count: Gazebo averaged below 0.8 of real time while armed and the run was on the wall clock; or a run on sim time failed its time check; or the scenario asks for wind or GPS faults, which the sim cannot do yet |
+| `ERROR` | The sim did not start or the flight script failed; look at `sim.log` and `fly.log` |
+
+Results go to `sim/.state/suites/<suite>-<time>/`: `summary.md`, and under `runs/` one folder per flight with `report.md`, `score.json`, `trace.jsonl` (true poses and events on sim time), `launch.log` (the mission), `sim.log` (the container) and `fly.log`.
+
+How a flight is recorded and ended:
+- `sim/runner/fly.py` runs inside the container. It reads true poses and sim time straight from Gazebo, and arm state, the mission's release lines and the autopilot's warnings from ROS.
+- The flight ends when the vehicle has been disarmed on the ground for 5 s, or at the timeout. Both are sim time, so a slow laptop does not cut a flight short.
+- `sim/runner/gcs_audit.py` then reads MAVProxy's MAVLink log: a command from a ground station (system id 255) or an RC override during the flight is human input, and the judge takes the autonomy bonus away.
+
+## Sim time
+
+By default ROS in the sim runs on the wall clock while Gazebo, SITL and the camera's image stamps run on sim time, as in 2026. That hides timing bugs, and it is why a slow run is `INVALID`. To put everything on Gazebo's clock:
+
+```bash
+SIM_TIME=1 sim/run_sim.sh                                  # terminal 1
+sim/run_sim.sh --shell                                     # terminal 2
+ros2 launch drone_mission_demo package_delivery_demo.launch.py use_sim_time:=true
+sim/run_sim.sh --exec python3 sim/time_check.py sim/.state --duration 30   # optional: prove it
+```
+
+- `SIM_TIME=1` bridges Gazebo's clock to `/clock` (`sim/clock_bridge.py`: one message per 4 ms of sim time, because passing on all 1000 per second cost more CPU than the rest of the sim), and starts the camera bridge and MAVROS on it. MAVROS is started from `config/mavros/argus_mavros.launch.py`, which loads `config/mavros/argus_mavros.yaml` (time sync at 10 Hz, only the plugins we use) on top of MAVROS's ArduPilot defaults.
+- On sim time MAVROS is connected straight to SITL's second serial port (TCP 5762), as it is wired to the flight controller on the aircraft, and the stream keeper (`drone_utils stream_keeper`) holds the message rates: pose 30 Hz, attitude 50 Hz, rangefinder 20 Hz, GPS 5 Hz, battery 2 Hz, and the global position, landed state and system status at their 2026 rates. Through MAVProxy, which the default sim still uses, poses come at 4 Hz. Check the rates with `sim/run_sim.sh --exec python3 sim/rate_check.py`. The keeper asks once and then only after a reboot or a measured rate drop, and is silent while a mission is in a release or actuation state, so `sim/rate_check.py` judges each topic on its median 5 s window. One limit: MAVROS does not reconnect a TCP link, so rebooting SITL in this mode means restarting the sim.
+- Every mission launch file takes `use_sim_time:=true` and passes it to all its nodes. Without the argument the nodes stay on the wall clock.
+- READY takes up to two minutes longer: the start script waits until MAVROS stamps poses with the flight controller's time (`sim/time_check.py --wait-synced`). MAVROS only applies its time-sync offset once its filter has converged.
+- A scenario asks for it with `sim_time: true`, which applies in variant `on` only. The runner then runs `sim/time_check.py` beside the flight, and the run is `INVALID` unless pose stamps agree with `/clock` within 20 ms (95th percentile), at least 100 of them are synchronised flight-controller time, and every node has `use_sim_time` true. A run on sim time is not held to the 0.8 real-time rule. `delivery/time_base` is the example; measured numbers are in [docs/results/2026-11-17-time-base.md](../docs/results/2026-11-17-time-base.md).
+
+## Acceptance gates
+
+The gates G0 to G8 from the build plan are data in `sim/scenarios/gates.yaml`: what each flies, and the rules its runs must meet. A gate is also a suite, so flying and checking one is two commands:
+
+```bash
+python3 sim/gate.py list                       # every gate, its pass line, and whether it can fly yet
+sim/run_scenarios.sh G0                        # fly it: the 2026 delivery, flags off, five times
+python3 sim/gate.py check G0 sim/.state/suites/G0-<time>     # PASS, FAIL or INVALID, rule by rule
+```
+
+- **PASS:** every flight of the gate was flown and every rule holds. **FAIL:** a flight is missing or did not finish, or a rule does not hold. **INVALID:** a flight has only runs the sim was too slow to count; fly the gate again and give `check` both folders.
+- The first run of a flight that counts is the one judged. Flying again helps only a run that was INVALID, never one the vehicle lost.
+- `--write docs/results/<date>-gate-G0.md` writes the result file: commit, command, every run, each rule and what was found.
+- A gate's seeds and variants are fixed in `gates.yaml`; `--seeds` and `--variants` are refused for a gate. To compare flags off with on, fly its scenario by name.
+- G0-W2, G0-W3 and G0-W4 are G0 again after a later wave. G1 to G6 have their rules but no scenarios yet; the lane that builds a gate's scenarios adds them to `gates.yaml`. G7 and G8 need field data and a real flight.
+
+## Competition sites
+
+`sim/sites/<name>.yaml` holds a field's coordinates: origin, ground elevation, runway, flight boundary, maximum height, takeoff point, compass rose and survey area. `sim/sites/apollo_xi.yaml` is the 2027 site; its coordinates are placeholders until someone checks them against the organisers' field map.
+
+```bash
+python3 sim/site_file.py check sim/sites/apollo_xi.yaml      # check the file and print a summary
+python3 sim/fence_upload.py --site sim/sites/apollo_xi.yaml --dry-run   # the fence as ArduPilot gets it
+SITE=apollo_xi HEADLESS=1 sim/run_sim.sh                     # start the sim there
+```
+
+With `SITE` set, start-up differs from the plain sim in five ways:
+- The world is the 2026 runway world with its origin and runway strip moved to the site, written to `sim/.state/worlds/<name>.sdf`. SITL's home is that origin.
+- SITL's stored parameters are wiped, and wiped again on the first plain start afterwards, so a site's fence never follows the vehicle to another world.
+- SITL's terrain database is off (`SIM_TERRAIN 0`), so the ground is flat at the site's elevation.
+- The 2026 delivery target is not spawned; its coordinates belong to the plain world.
+- MAVProxy gets a tools port, UDP 14552, and `sim/fence_upload.py` uploads the flight boundary as an inclusion polygon and sets `FENCE_TYPE`, `FENCE_ALT_MAX`, `FENCE_MARGIN`, `FENCE_ACTION` and `FENCE_ENABLE` before `READY`.
+
+`fence_upload.py --url <pymavlink connection>` sends the same file to a real flight controller. It refuses a site that says `verified: false`; only the sim's start-up passes `--allow-unverified`.
+
+To check the fence does its job, with the sim at `READY` at a site:
+
+```bash
+sim/run_sim.sh --exec env -u PYTHONNOUSERSITE python3 sim/fence_check.py --site sim/sites/apollo_xi.yaml
+```
+
+It takes off, flies to a point inside the fence, sends a waypoint 20 m outside it (ArduPilot refuses that in GUIDED), then flies east through the fence at 5 m/s (`--speed`). It ends with `RESULT: PASS` if RTL began within 2 s of the fence line and the vehicle went no more than 10 m outside, and waits for the vehicle to come home and disarm. Measured results: [docs/results/2026-11-15-site-fence.md](../docs/results/2026-11-15-site-fence.md).
 
 ## Camera orientation check
 

@@ -20,9 +20,13 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import NavSatFix
 from std_srvs.srv import SetBool
 
+from .features import apply_feature_overrides
+from .frame_time import attach_ground_height, attach_pose_buffer
 from .mission_api import MissionFailurePolicy, MissionStatus
 from .mission_context import MissionContext
 from .registry import create_mission, import_mission_modules, load_sequence_file
+from .safety_limits import enforced_violations
+from .time_guard import attach_time_health
 
 
 class MissionExecutorNode(Node):
@@ -35,6 +39,9 @@ class MissionExecutorNode(Node):
         self.declare_parameter("mission_modules", Parameter.Type.STRING_ARRAY)
         self.declare_parameter("loop_rate_hz", 20.0)
         self.declare_parameter("abort_rtl_mode", "RTL")
+        # Flags to turn on for this launch without editing config YAML, as
+        # "a,b" or "a=true,b=false". Empty (the default) changes nothing.
+        self.declare_parameter("feature_overrides", "")
 
         self._mavros_state: Optional[State] = None
         self._local_pose: Optional[PoseStamped] = None
@@ -109,6 +116,19 @@ class MissionExecutorNode(Node):
 
         self._mission_context = MissionContext(self)
         self._sequence = self._load_sequence()
+        # None unless a mission has the use_frame_time_pose flag on: then the
+        # last five seconds of pose and velocity, fed by its own subscriptions.
+        self._pose_buffer = attach_pose_buffer(
+            self, [mission.spec for mission in self._sequence]
+        )
+        # None without the pose buffer: with it, where the ground is by the
+        # rangefinder, for projection v2 (FND-05).
+        self._ground_height = attach_ground_height(self, self._pose_buffer)
+        # None unless a mission has the time_health_guard flag on: then the
+        # stale-data guard's monitor, fed by its own subscriptions.
+        self._time_health = attach_time_health(
+            self, [mission.spec for mission in self._sequence]
+        )
         self._active_index = 0
         self._active_mission = None
         self._abort_requested = False
@@ -140,6 +160,24 @@ class MissionExecutorNode(Node):
             raise ValueError("mission_executor.sequence_file parameter is required")
 
         specs = load_sequence_file(sequence_file)
+        feature_overrides = (
+            self.get_parameter("feature_overrides")
+            .get_parameter_value()
+            .string_value
+        )
+        # Raises, so the executor does not start, on an override for a flag the
+        # sequence does not declare or a flag whose dependency is off.
+        specs = apply_feature_overrides(specs, feature_overrides)
+        if feature_overrides.strip():
+            self.get_logger().info(f"Feature overrides: {feature_overrides.strip()}")
+        # Empty unless the enforce_safety_limits flag is on: then a configured
+        # height that breaks a rule limit stops the executor from starting.
+        violations = enforced_violations(specs)
+        if violations:
+            raise ValueError(
+                "enforce_safety_limits is on and the sequence breaks a safety limit: "
+                + "; ".join(violations)
+            )
         missions = [create_mission(spec) for spec in specs]
         for mission in missions:
             self.get_logger().info(
