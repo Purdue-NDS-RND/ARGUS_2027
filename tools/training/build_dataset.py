@@ -184,8 +184,7 @@ def build(labels: Any, images: Any, out: Any, identifier: str, test_days: Sequen
             if not cv2.imwrite(str(out / "images" / split / f"{stem}.png"), shrink.shrink_for_detector(_read(images / image["file_name"]))):
                 raise BuildError(f"{stem}.png could not be written")
             (out / "labels" / split / f"{stem}.txt").write_text("".join(line + "\n" for line in label_lines(objects[image["id"]], names, marker_classes)))
-        data = {**{split: f"images/{split}" for split in det_splits.SPLITS}, "names": dict(enumerate(names))}
-        (out / "data.yaml").write_text(yaml.safe_dump(data, sort_keys=False))
+        (out / "data.yaml").write_text(yaml.safe_dump(det_manifest.data_file(manifest), sort_keys=False))
         manifest["label_files_sha256"] = det_manifest.label_files_sha256(out)
         det_manifest.write(manifest, out / "manifest.yaml")
         manifest_path.parent.mkdir(parents=True, exist_ok=True)

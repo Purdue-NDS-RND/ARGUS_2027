@@ -24,6 +24,8 @@ venv/
 arducam_calib_data/
 src/vision_pipeline/models/yolo26n_v1.0.engine
 *.engine
+# Training weights: on the team Drive. Ultralytics also leaves yolo26n.pt in the folder it is started from.
+*.pt
 
 .codex
 
