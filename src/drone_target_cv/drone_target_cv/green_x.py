@@ -104,6 +104,7 @@ TIP_CLEAR_PX = 3  # an arm ends where the next this many pixels along it are in 
 TIP_SEARCH_PX = 8  # looked for from just inside where the arm's pixels stop to this far past it
 HALVES_ALIKE = 0.8  # and an X is wholly in the picture when all four arms end so and its shortest half arm is at least this share of its longest
 NARROW_UNDER_M = 0.4  # arms that read this wide or wider are the 0.5 m mat's, and are handled as they always were; narrower ones are "narrow"
+NEAR_SHADE_OVER_WHITE = 0.5  # round a bucket on narrow arms: unsaturated ground this bright against the mat's white is the mat in shade
 NARROW_RINGS = (1.3, 2.0)  # round a bucket on narrow arms: two circles, this many times the largest circle in the arms about it
 NARROW_RING_SAMPLES = 180
 NARROW_CHORDS_ALIKE = (0.7, 1.4)  # an arm is as wide on the outer circle as on the inner; a wedge of grass in a corner is not
@@ -394,8 +395,12 @@ def _near_bucket(image: np.ndarray, hsv: np.ndarray, green: np.ndarray, white: n
         return None
     mat = ((green > 0) | (white > 0)).astype(np.uint8)
     # What the blob must stand on. On narrow arms the bucket's shadow lies on the white beside it (on wide arms it
-    # falls on the arm's green, and is green still): the mat's white in shade, grey, is mat there too.
-    ground = mat if arm_m >= NARROW_UNDER_M else (mat | ((hsv[:, :, 1] <= WHITE_MAX_SATURATION) & (hsv[:, :, 2] >= GREEN_MIN_VALUE)).astype(np.uint8))
+    # falls on the arm's green, and is green still): the mat's white in shade, grey, is mat there too. Shade is at
+    # least half as bright as the mat's own white; tarmac and bare earth beside the mat are darker than that.
+    ground = mat
+    if arm_m < NARROW_UNDER_M:
+        shade_from = NEAR_SHADE_OVER_WHITE * float(np.median(hsv[:, :, 2][white > 0]))
+        ground = mat | ((hsv[:, :, 1] <= WHITE_MAX_SATURATION) & (hsv[:, :, 2] >= shade_from)).astype(np.uint8)
     other = ((mat == 0) & (hsv[:, :, 1] >= NEAR_MIN_SATURATION) & (hsv[:, :, 2] >= GREEN_MIN_VALUE)).astype(np.uint8)
     other = cv2.morphologyEx(other, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     # The handle's bar (and a hook's rod) lies across the bucket, nearer the camera and so wider than it is: the two
@@ -776,20 +781,22 @@ def detect(image: np.ndarray, seed: int = 0, arm_width_m: Optional[float] = None
     if best is None:
         # No X: from close by the mat fills the picture and its arms have no ends. The bucket is looked for by itself.
         found, bucket = None, _near_bucket(work, hsv, green, white, WIDEST_ARM_M if known is None else known)
-        if bucket is None and known is not None and known >= NARROW_UNDER_M:
-            # Arms remembered as the 0.5 m mat's, and nothing at all seen their way. Were the memory wrong (another
-            # mat seen earlier), a narrow X would never be seen and the memory never put right: a whole X is looked
-            # for once the narrow way, and read by itself, as with nothing remembered.
-            for arms in _enclosed_thin(_thin_green(raw_green), white):
-                judged = _judge(arms, hsv, scale, rng, None, True, raw_green)
-                if judged is not None and (best is None or judged[0].score > best[0].score):
-                    best = judged
-            if best is not None:
-                found, centre, width, arm_value, arm_m = best
-                bucket = _bucket(work, hsv, green, centre, width, arm_value, arm_m)
     else:
         found, centre, width, arm_value, arm_m = best
         bucket = _bucket(work, hsv, green, centre, width, arm_value, arm_m)
+    if known is not None and known >= NARROW_UNDER_M and ((found is None and bucket is None) or (found is not None and found.arm_width_m < NARROW_UNDER_M)):
+        # Arms remembered as the 0.5 m mat's, and either nothing at all is seen their way, or the X their way
+        # finds reads narrow by itself (with tips out of the picture a width reads wide, never narrow). Were the
+        # memory wrong (another mat seen earlier), a narrow X would not be seen whole and the memory never put
+        # right: a whole X is looked for once the narrow way and read by itself, as with nothing remembered.
+        again = None
+        for arms in _enclosed_thin(_thin_green(raw_green), white):
+            judged = _judge(arms, hsv, scale, rng, None, True, raw_green)
+            if judged is not None and (again is None or judged[0].score > again[0].score):
+                again = judged
+        if again is not None:
+            found, centre, width, arm_value, arm_m = again
+            bucket = _bucket(work, hsv, green, centre, width, arm_value, arm_m)
     if bucket is not None and scale < 1.0:
         handle = None if bucket.handle is None else tuple((x / scale, y / scale) for x, y in bucket.handle)
         bucket = BucketDetection(bucket.cx / scale, bucket.cy / scale, bucket.width / scale, bucket.height / scale, bucket.score, handle)
