@@ -1,0 +1,34 @@
+# Gate G5's flight (recovery/gate_pickup) on the green X and bucket detector (REC-1, with REC-5's near field) in
+# place of the sim's oracle: the node flag recovery_cv, and no loc_node or sim_oracle_detector. Everything else is
+# the gate's: the pickup's coordinates off by up to 8 m, in a direction and by an amount the seed draws (the same
+# seed gives the same error as the gate's flight), and the GPS fix stepped 5 m north for 10 s, 41 s after arming.
+# It is not a gate's scenario: gate G5 is recovery/gate_pickup, on the oracle. No log line is expected: the
+# flights are judged from what the judge scores.
+description: Gate G5's flight on the green X and bucket detector - the pickup coordinates up to 8 m off and a 5 m GPS glitch in the descent, no oracle.
+mission: recovery
+site: apollo_xi
+seed: 1
+timeout_s: 600
+sequence: sim_package_recovery.yaml
+params: sim_recovery_mission.yaml
+sim_time: true
+sensor_profile: recovery
+truth_poses: true
+flags:
+  use_frame_time_pose: true
+  use_target_estimator: true
+  use_height_estimator: true
+  package_recovery: true
+node_flags:
+  recovery_cv:
+    recovery_cv: true
+targets:
+  package_recovery: bucket
+bucket: bucket
+objects:
+  - {name: x_mat, kind: x_mat, at: {east_m: 12.0, north_m: 8.0}}
+  - {name: bucket, kind: bucket, mass_kg: 1.0, at: {east_m: 12.0, north_m: 8.0}}
+wind: {level: calm}
+coordinate_error: {max_radius_m: 8.0}
+gps_events:
+  - {at_s: 41.0, kind: glitch, north_m: 5.0, for_s: 10.0}

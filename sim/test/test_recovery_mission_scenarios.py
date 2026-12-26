@@ -1,6 +1,7 @@
 """The recovery mission's sim scenarios (REC-2): what the build hands the runner for each."""
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -78,6 +79,66 @@ def test_the_gates_flight_is_the_oracle_pickup_with_a_coordinate_error_and_a_gli
         assert manifest["gps_events"] == [{"at_s": 41.0, "kind": "glitch", "north_m": 5.0, "for_s": 10.0}]
         assert manifest["launch"]["arguments"]["loc_node"] == "true" and manifest["target"] is False
     assert len(offsets) == 3  # the seed draws the error
+
+
+def test_the_gates_flight_on_the_real_detector_differs_from_the_gates_only_in_its_detector(tmp_path):
+    gate = yaml.safe_load((SCENARIOS / "gate_pickup.yaml").read_text())
+    real = yaml.safe_load((SCENARIOS / "gate_pickup_detector.yaml").read_text())
+    assert real["node_flags"] == {"recovery_cv": {"recovery_cv": True}}
+    for scenario in (gate, real):
+        scenario.pop("description")
+        scenario.pop("node_flags")
+    assert real == gate  # the same site, flags, objects, wind, coordinate error and glitch
+    from runner.events import tools_needed
+
+    for seed in (1, 4):
+        paired = {}
+        for name in ("gate_pickup", "gate_pickup_detector"):
+            run = build_run(SCENARIOS / f"{name}.yaml", tmp_path / f"{name}-{seed}", variant="on", seed=seed)
+            manifest = json.loads((run / "scenario.json").read_text())
+            sequence = yaml.safe_load((run / "sequence.yaml").read_text())["mission_sequence"]
+            params = yaml.safe_load((run / "params.yaml").read_text())
+            paired[name] = (manifest, sequence, params, run)
+        manifest, sequence, params, run = paired["gate_pickup_detector"]
+        # The real detector and nothing else: no oracle, no localisation node.
+        assert manifest["launch"]["arguments"]["recovery_cv"] == "true" and "loc_node" not in manifest["launch"]["arguments"]
+        assert params["recovery_cv"]["ros__parameters"]["features"]["recovery_cv"] is True
+        assert not any(params["loc_node"]["ros__parameters"]["features"].values())
+        assert not (run / "oracle_objects.json").exists()
+        assert "recovery_cv_check" in tools_needed(manifest)
+        # The same seed gives the gate's own wrong coordinates and the gate's own glitch.
+        gate_manifest, gate_sequence, _params, _run = paired["gate_pickup"]
+        pickup = next(item for item in sequence["missions"] if item["type"] == "package_recovery")["config"]["pickup"]
+        gate_pickup = next(item for item in gate_sequence["missions"] if item["type"] == "package_recovery")["config"]["pickup"]
+        assert pickup == gate_pickup
+        assert manifest["gps_events"] == gate_manifest["gps_events"] == [{"at_s": 41.0, "kind": "glitch", "north_m": 5.0, "for_s": 10.0}]
+        assert sequence["features"] == gate_sequence["features"]
+
+
+def test_the_narrow_armed_flight_is_the_real_detectors_gate_flight_on_arms_a_tenth_of_a_metre_wide(tmp_path):
+    wide = yaml.safe_load((SCENARIOS / "gate_pickup_detector.yaml").read_text())
+    narrow = yaml.safe_load((SCENARIOS / "gate_pickup_detector_narrow.yaml").read_text())
+    (mat,) = [item for item in narrow["objects"] if item["kind"] == "x_mat"]
+    assert mat.pop("arm_width_m") == 0.1  # the rules' example: arms about 2% of a 5 m mat's width
+    for scenario in (wide, narrow):
+        scenario.pop("description")
+    assert narrow == wide  # nothing else differs: the detector, the coordinate error, the glitch
+    arms = {}
+    for name in ("gate_pickup_detector", "gate_pickup_detector_narrow"):
+        run = build_run(SCENARIOS / f"{name}.yaml", tmp_path / name, variant="on", seed=4)
+        world = (run / "world.sdf").read_text()
+        arms[name] = sorted(set(re.findall(r"<size>6\.5711 (\d\.\d+) 0\.002</size>", world)))  # the two arms' boxes: 6.57 m long
+        manifest = json.loads((run / "scenario.json").read_text())
+        assert manifest["launch"]["arguments"]["recovery_cv"] == "true" and "loc_node" not in manifest["launch"]["arguments"]
+    assert arms == {"gate_pickup_detector": ["0.5000"], "gate_pickup_detector_narrow": ["0.1000"]}
+
+
+def test_with_the_flags_off_the_real_detector_gate_flight_starts_no_detector(tmp_path):
+    run = build_run(SCENARIOS / "gate_pickup_detector.yaml", tmp_path / "off", variant="off")
+    manifest = json.loads((run / "scenario.json").read_text())
+    params = yaml.safe_load((run / "params.yaml").read_text())
+    assert manifest["flags"] == {} and manifest["node_flags"] == {} and "recovery_cv" not in manifest["launch"]["arguments"]
+    assert not params["recovery_cv"]["ros__parameters"]["features"]["recovery_cv"]
 
 
 def test_with_the_flags_off_the_recovery_scenario_flies_the_shipped_sequence_and_starts_no_detector(tmp_path):
