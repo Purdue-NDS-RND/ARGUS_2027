@@ -4,6 +4,8 @@
 # (platform/fcu/comp_2026.param, read out of that flight's own log). ArduCopter 4.6 on the Pixhawk 6C.
 # One "NAME,VALUE" a line. Nothing loads this file by itself: a person loads it on the bench
 # (platform/fcu/README.md), and nothing in the sim uses it unless a scenario asks for it.
+# It is loaded twice, with a reboot and a refresh between: GRIP_ENABLE, SPRAY_ENABLE and RNGFND1_TYPE hide
+# the rest of their groups until they are set, so the first load cannot set what is behind them.
 #
 #   python3 tools/fc_param_check.py platform/fcu/argus_2027.param --rules baseline
 #   python3 tools/fc_param_check.py platform/fcu/argus_2027.param --diff platform/fcu/comp_2026.param
@@ -67,12 +69,31 @@ GRIP_GRAB,1900
 GRIP_RELEASE,1100
 GRIP_NEUTRAL,1500
 
+# --- The drop's release: the sprayer's pump output (2026: SPRAY_ENABLE 0, no output assigned). The drop
+# mission releases with MAV_CMD_DO_SPRAYER, and ArduPilot 4.6.3 acknowledges that command even with the
+# sprayer disabled: without these four the mission is told "accepted" and nothing on the aircraft moves.
+# On at any ground speed (the drop is made from a hover; ArduPilot's default waits for 1 m/s) and fully
+# (the pump's output goes to its end). These are the sim's set (sim/payload_bridge.py). The output's
+# number waits for the mechanical team: 8 is the sim's, not the aircraft's wiring, and the mechanism's
+# travel (SERVO8_MIN, SERVO8_MAX) comes with it.
+SPRAY_ENABLE,1
+SPRAY_SPEED_MIN,0
+SPRAY_PUMP_MIN,100
+SERVO8_FUNCTION,22
+
 # --- The rangefinder, looking down (CEN-03): a Benewake TFmini on a serial port (2026: none fitted).
-# Which port it is wired to, and that port's SERIALn_PROTOCOL 9 and SERIALn_BAUD 115, are the aircraft's to set.
+# RNGFND1_MAX_CM is 600: ArduPilot's TFmini page gives about 6 m outdoors (12 m is the sensor's figure
+# indoors), and past its maximum the flight controller calls a reading out of range instead of using it.
+# PORT TO CONFIRM (lead): the two SERIAL4 lines give the TFmini the GPS2 connector, the one port the 2026
+# set shows configured with nothing wired to it (GPS2_TYPE 2 and no second receiver). If the TFmini is
+# wired to another port, change the 4 in both lines to that port's number before the file is loaded.
+# Protocol 9 is "rangefinder"; baud 115 is 115200, the TFmini's.
 RNGFND1_TYPE,20
 RNGFND1_ORIENT,25
 RNGFND1_MIN_CM,30
-RNGFND1_MAX_CM,1200
+RNGFND1_MAX_CM,600
+SERIAL4_PROTOCOL,9
+SERIAL4_BAUD,115
 
 # --- The EKF never changes its source set by itself (2026: 1), and there is one GPS (2026: GPS2_TYPE 2
 # with no second receiver fitted).

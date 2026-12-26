@@ -16,13 +16,14 @@ import score_model as sm  # noqa: E402
 from score_model import ModelError  # noqa: E402
 
 INPUTS = sm.load_inputs()
-SEPARATE, COMBINED = INPUTS["plans"]["one_mission_a_flight"], INPUTS["plans"]["combined"]
+ONE_EACH = INPUTS["plans"]["one_turn_each"]  # every mission in its own turn (lead, 2 Dec 2026)
+THREE = [["recovery"], ["drop"], ["delivery"]]  # three turns only: what the model assumed before
 
 
 def certain(**changes):
     """The committed inputs with nothing left to chance: every mission flown and perfect, no human input, no flight lost."""
     data = copy.deepcopy(INPUTS)
-    data.update({"p_no_human_input": 1.0, "p_flight_lost": 0.0, "p_abort_ends_flight": 0.0})
+    data.update({"p_no_human_input": 1.0, "p_flight_lost": 0.0})
     for mission in data["missions"].values():
         mission["p_flown"] = 1.0
         if mission["kind"] in ("count", "list"):
@@ -47,14 +48,14 @@ def totals(inputs, plan, count=400, seed=3):
 
 
 def test_with_nothing_left_to_chance_a_plan_is_worth_the_rules_own_sum():
-    # One a flight: recovery 16, drop 14, delivery 13, each with the 25% bonus.
-    assert totals(certain(), SEPARATE) == pytest.approx(np.full(400, 20.0 + 17.5 + 16.25))
-    # Combined: five missions flown, the best four counted: recovery 20, drop 17.5, delivery 16.25, localisation 12.5 (the time trial's 12 is the one left out).
-    assert totals(certain(), COMBINED) == pytest.approx(np.full(400, 20.0 + 17.5 + 16.25 + 12.5))
-    assert totals(certain(best_of=5), COMBINED) == pytest.approx(np.full(400, 66.25 + 12.0))
+    # Three turns: recovery 16, drop 14, delivery 13, each with the 25% bonus.
+    assert totals(certain(), THREE) == pytest.approx(np.full(400, 20.0 + 17.5 + 16.25))
+    # A turn each: six missions flown, the best four counted: recovery 20, drop 17.5, delivery 16.25, localisation 12.5 (the time trial's 12 and the waypoints' 7 are left out).
+    assert totals(certain(), ONE_EACH) == pytest.approx(np.full(400, 20.0 + 17.5 + 16.25 + 12.5))
+    assert totals(certain(best_of=5), ONE_EACH) == pytest.approx(np.full(400, 66.25 + 12.0))
     draws = sm.Draws(certain(), 50, 1)
-    by_mission = dict(zip(draws.names, draws.scores(COMBINED)[0]))
-    assert by_mission == pytest.approx({"waypoint_navigation": 0.0, "time_trial": 12.0, "localisation": 12.5, "drop": 17.5, "delivery": 16.25, "recovery": 20.0})
+    by_mission = dict(zip(draws.names, draws.scores(ONE_EACH)[0]))
+    assert by_mission == pytest.approx({"waypoint_navigation": 7.0, "time_trial": 12.0, "localisation": 12.5, "drop": 17.5, "delivery": 16.25, "recovery": 20.0})
 
 
 def test_the_points_and_penalties_are_the_judges_own():
@@ -75,7 +76,7 @@ def test_the_points_and_penalties_are_the_judges_own():
 
 
 def test_the_bonus_needs_a_flight_with_no_human_input_and_a_bonus_mission():
-    assert totals(certain(p_no_human_input=0.0), SEPARATE) == pytest.approx(np.full(400, 16.0 + 14.0 + 13.0))
+    assert totals(certain(p_no_human_input=0.0), THREE) == pytest.approx(np.full(400, 16.0 + 14.0 + 13.0))
     plan = [["time_trial"], ["waypoint_navigation"]]
     assert totals(certain(), plan) == pytest.approx(np.full(400, 12.0 + 7.0))  # no bonus on these two, clean or not
 
@@ -93,14 +94,19 @@ def test_a_miss_and_a_penalty_cost_what_the_rules_say():
     assert totals(half, [["waypoint_navigation"]], count=4000).mean() == pytest.approx(3.5, abs=0.15)
 
 
-def test_the_second_mission_of_a_flight_is_flown_only_if_the_first_did_not_end_it():
-    never = certain(localisation__p_flown=0.0, p_abort_ends_flight=1.0)
-    assert totals(never, [["localisation", "drop"]]) == pytest.approx(np.zeros(400))  # the failed survey went home: no drop
-    carried_on = certain(localisation__p_flown=0.0, p_abort_ends_flight=0.0)
-    assert totals(carried_on, [["localisation", "drop"]]) == pytest.approx(np.full(400, 17.5))
-    assert totals(never, [["drop", "localisation"]]) == pytest.approx(np.full(400, 17.5))  # the order in the flight matters
-    half = certain(localisation__p_flown=0.0, p_abort_ends_flight=0.5)
-    assert totals(half, [["localisation", "drop"]], count=4000).mean() == pytest.approx(8.75, abs=0.5)
+def test_every_mission_has_its_own_turn_and_a_failed_one_costs_nothing_behind_it(capsys):
+    """Lead, 2 Dec 2026: every mission gets its own guaranteed turn. The old penalty (a failed mission taking the next one in its flight home with it) is gone."""
+    assert INPUTS["slots"] == 6 == len(INPUTS["missions"]) and "p_abort_ends_flight" not in INPUTS and "p_abort_ends_flight" not in sm.TOP
+    assert sorted(mission for turn in ONE_EACH for mission in turn) == sorted(INPUTS["missions"]) and all(len(turn) == 1 for turn in ONE_EACH)
+    assert list(INPUTS["plans"]) == ["one_turn_each"]
+    failed = certain(localisation__p_flown=0.0)
+    assert totals(failed, [["localisation"], ["drop"]]) == pytest.approx(np.full(400, 17.5))  # the failed survey costs the drop nothing
+    assert totals(failed, ONE_EACH) == pytest.approx(np.full(400, 20.0 + 17.5 + 16.25 + 12.0))
+    # A turn holds one mission: a plan that puts two in one is refused, in the inputs and on the command line.
+    with pytest.raises(ModelError, match="one mission a turn .*localisation, drop"):
+        sm.check_plan([["localisation", "drop"]], INPUTS)
+    assert sm.main(["--plan", "drop | delivery, recovery"]) == 2 and "one mission a turn" in capsys.readouterr().err
+    assert not hasattr(sm.Draws(INPUTS, 100, 1), "ends_flight")
 
 
 def test_a_second_attempt_replaces_the_first_or_the_best_counts_as_the_input_says():
@@ -119,7 +125,7 @@ def test_a_second_attempt_replaces_the_first_or_the_best_counts_as_the_input_say
     lost = sm.Draws(certain(p_flight_lost=1.0), 300, 5)
     assert lost.totals(twice) == pytest.approx(np.full(300, 20.0))
     # A plan with no second attempt has the luck it had before second attempts existed.
-    assert np.array_equal(sm.Draws(INPUTS, 500, 1).scores(COMBINED), sm.Draws(sm.with_changes(INPUTS, ["second_attempt=best"]), 500, 1).scores(COMBINED))
+    assert np.array_equal(sm.Draws(INPUTS, 500, 1).scores(ONE_EACH), sm.Draws(sm.with_changes(INPUTS, ["second_attempt=best"]), 500, 1).scores(ONE_EACH))
 
 
 def test_an_input_can_be_changed_for_one_run(capsys):
@@ -135,39 +141,40 @@ def test_an_input_can_be_changed_for_one_run(capsys):
 
 def test_a_lost_flight_loses_every_slot_after_it():
     lost = certain(p_flight_lost=1.0)
-    assert totals(lost, SEPARATE) == pytest.approx(np.full(400, 20.0))  # the first slot's flight was flown; then the day was over
+    assert totals(lost, THREE) == pytest.approx(np.full(400, 20.0))  # the first turn's flight was flown; then the day was over
     assert totals(lost, [[], ["drop"]]) == pytest.approx(np.full(400, 17.5))  # a slot with no flight loses nothing
     some = certain(p_flight_lost=0.5)
-    assert totals(some, SEPARATE, count=4000).mean() == pytest.approx(20.0 + 0.5 * 17.5 + 0.25 * 16.25, abs=0.8)
+    assert totals(some, THREE, count=4000).mean() == pytest.approx(20.0 + 0.5 * 17.5 + 0.25 * 16.25, abs=0.8)
 
 
 def test_every_plan_is_judged_on_the_same_draws_and_a_seed_gives_the_same_answer():
     a, b = sm.Draws(INPUTS, 3000, 7), sm.Draws(INPUTS, 3000, 7)
-    assert np.array_equal(a.totals(COMBINED), b.totals(COMBINED))
-    assert not np.array_equal(a.totals(COMBINED), sm.Draws(INPUTS, 3000, 8).totals(COMBINED))
-    # A mission's luck does not depend on the plan it is in: the drop scores the same alone as first in a flight of two.
-    alone, paired = a.scores([["drop"]]), a.scores([["drop", "localisation"]])
-    assert np.array_equal(alone[:, a.names.index("drop")], paired[:, a.names.index("drop")])
+    assert np.array_equal(a.totals(ONE_EACH), b.totals(ONE_EACH))
+    assert not np.array_equal(a.totals(ONE_EACH), sm.Draws(INPUTS, 3000, 8).totals(ONE_EACH))
+    # A mission's luck does not depend on the plan it is in: the drop in the first turn scores the same whatever follows it.
+    alone, followed = a.scores([["drop"]]), a.scores([["drop"], ["localisation"], ["recovery"]])
+    assert np.array_equal(alone[:, a.names.index("drop")], followed[:, a.names.index("drop")])
 
 
-def test_combining_missions_is_worth_more_than_one_a_flight_on_the_committed_inputs():
-    """The spec's main finding, on this file's numbers: not the spec's 39 and 57, which are for its own guesses, but the same order."""
+def test_a_turn_for_every_mission_is_worth_more_than_three_turns_on_the_committed_inputs():
+    """What the lead's answer is worth on this file's numbers: six missions flown and the worst two dropped, against three with nothing to fall back on."""
     draws = sm.Draws(INPUTS, 20000, 1)
-    separate, combined = sm.summary(draws, SEPARATE), sm.summary(draws, COMBINED)
-    assert combined["mean"] > separate["mean"] + 8.0
-    assert 30.0 < separate["mean"] < 45.0 and 42.0 < combined["mean"] < 60.0
-    assert separate["p10"] <= separate["p50"] <= separate["p90"] and set(combined["by_mission"]) == {"time_trial", "localisation", "drop", "delivery", "recovery"}
+    three, each = sm.summary(draws, THREE), sm.summary(draws, ONE_EACH)
+    assert each["mean"] > three["mean"] + 8.0 and each["p10"] > three["p10"] + 5.0
+    assert 30.0 < three["mean"] < 45.0 and 42.0 < each["mean"] < 60.0
+    assert each["p10"] <= each["p50"] <= each["p90"] and set(each["by_mission"]) == set(INPUTS["missions"])
 
 
-def test_the_planner_tries_every_plan_and_its_best_is_no_worse_than_the_plans_kept_ready():
-    plans = sm.all_plans(["a", "b"], slots=2, per_flight=1)
+def test_the_planner_tries_every_order_and_its_best_is_no_worse_than_the_plan_kept_ready():
+    plans = sm.all_plans(["a", "b"], slots=2)
     assert sorted(map(str, plans)) == sorted(map(str, [[["a"], []], [[], ["a"]], [["b"], []], [[], ["b"]], [["a"], ["b"]], [["b"], ["a"]]]))
-    assert [["a", "b"], []] in sm.all_plans(["a", "b"], 2, 2) and [["b", "a"], []] in sm.all_plans(["a", "b"], 2, 2)
+    assert all(len(turn) <= 1 for plan in sm.all_plans(["a", "b", "c"], 3) for turn in plan)
     draws = sm.Draws(INPUTS, 1500, 1)
-    one, two = sm.best_plan(draws, 1), sm.best_plan(draws, 2)
-    assert all(len(flight) <= 1 for flight in one["plan"]) and one["mean"] >= sm.summary(draws, SEPARATE)["mean"] - 1e-9
-    assert two["mean"] >= sm.summary(draws, COMBINED)["mean"] - 1e-9 and two["mean"] > one["mean"]
-    assert sorted(mission for flight in one["plan"] for mission in flight) == ["delivery", "drop", "recovery"]  # with one a flight: the three worth most
+    best = sm.best_plan(draws)
+    assert best["mean"] >= sm.summary(draws, ONE_EACH)["mean"] - 1e-9 and best["mean"] > sm.summary(draws, THREE)["mean"]
+    flown = [mission for turn in best["plan"] for mission in turn]
+    assert sorted(flown) == sorted(INPUTS["missions"])  # every mission is flown
+    assert sorted(flown[:3]) == ["delivery", "drop", "recovery"]  # and the three worth most go first, before a flight can end the day
 
 
 @pytest.mark.parametrize(
@@ -183,7 +190,9 @@ def test_the_planner_tries_every_plan_and_its_best_is_no_worse_than_the_plans_ke
         (lambda d: d["plans"].update(bad=[["drop"], ["drop"], ["drop"]]), "a mission is attempted 2 times at most .drop."),
         (lambda d: d.update(second_attempt="adds"), "second_attempt is one of replaces, best"),
         (lambda d: d["plans"].update(bad=[["racing"]]), "unknown mission.s. racing"),
-        (lambda d: d["plans"].update(bad=[["drop"], [], [], ["delivery"]]), "at most 3 slots"),
+        (lambda d: d["plans"].update(bad=[["drop"], [], [], [], [], [], ["delivery"]]), "at most 6 turns"),
+        (lambda d: d["plans"].update(bad=[["drop", "delivery"]]), "one mission a turn"),
+        (lambda d: d.update(p_abort_ends_flight=0.5), "the inputs have exactly"),
     ],
 )
 def test_inputs_the_model_cannot_run_on_are_refused_with_the_reason(change, word):
@@ -193,14 +202,14 @@ def test_inputs_the_model_cannot_run_on_are_refused_with_the_reason(change, word
         sm.check_inputs(data)
 
 
-def test_the_command_prints_the_plans_kept_ready_a_plan_given_and_the_best_found(capsys):
-    assert sm.main(["--draws", "2000", "--plan", "drop | delivery, recovery"]) == 0
+def test_the_command_prints_the_plan_kept_ready_a_plan_given_and_the_best_order_found(capsys):
+    assert sm.main(["--draws", "2000", "--plan", "drop | delivery | recovery"]) == 0
     out = capsys.readouterr().out
     lines = out.splitlines()
-    assert lines[0] == "2000 draws, seed 1; the best 4 missions of 3 slots count"
-    names = [line.split("  ")[0].strip() for line in lines[3:8]]
-    assert names == ["one_mission_a_flight", "combined", "given", "best, 1 a flight", "best, 2 a flight"]
-    assert "drop | delivery, recovery" in lines[5] and "recovery | drop | delivery" in lines[3]
-    assert sm.parse_plan("localisation,drop | time_trial, delivery|recovery") == COMBINED
+    assert lines[0] == "2000 draws, seed 1; the best 4 missions of 6 turns count, one mission a turn"
+    names = [line.split("  ")[0].strip() for line in lines[3:6]]
+    assert names == ["one_turn_each", "given", "best order"]
+    assert "drop | delivery | recovery" in lines[4] and "waypoint_navigation | time_trial | localisation | drop | delivery | recovery" in lines[3]
+    assert sm.parse_plan("waypoint_navigation | time_trial|localisation | drop | delivery | recovery") == ONE_EACH
     assert sm.main(["--plan", "drop | racing"]) == 2 and "unknown mission" in capsys.readouterr().err
     assert sm.main(["--inputs", "/nowhere.yaml"]) == 2 and sm.main(["--draws", "5"]) == 2
