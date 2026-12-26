@@ -240,3 +240,11 @@ def test_a_rangefinder_that_stays_away_for_three_seconds_leaves_the_recovery_to_
     guard.update(at(11.4, "baro"), 11.0)
     assert guard.update(at(11.4, "baro"), 5.0).action == sh.RECOVER and guard.update(at(11.4, "baro"), 7.9).action == sh.RECOVER
     assert guard.update(at(11.4, "baro"), 8.0).action == sh.CONTINUE
+
+
+def test_once_the_rangefinder_has_found_the_ground_no_other_height_lowers_the_setpoint():
+    baro, ranged = HeightAgl(12.0, "baro"), HeightAgl(12.0, "rangefinder")
+    assert sh.setpoint_up(11.0, 15.0, baro, True) == 15.0 and sh.setpoint_up(11.0, 15.0, None, True) == 15.0
+    assert sh.setpoint_up(16.0, 15.0, baro, True) == 16.0  # raised, by any height
+    assert sh.setpoint_up(11.0, 15.0, ranged, True) == 11.0  # lowered, by the rangefinder's
+    assert sh.setpoint_up(11.0, 15.0, baro, False) == 11.0 and sh.setpoint_up(11.0, None, baro, True) == 11.0  # nothing found yet, nothing standing

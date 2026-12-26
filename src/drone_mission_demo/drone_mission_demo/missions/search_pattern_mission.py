@@ -33,7 +33,10 @@ With it on, in order:
                   vehicle; the flight controller flies a straight line to
                   a waypoint, so along a track that correction arrives only
                   as fast as the track is flown, and the guard is what
-                  answers ground that comes close quickly.
+                  answers ground that comes close quickly. Once the
+                  rangefinder has given the ground's height, no other
+                  height lowers the setpoint, in CLIMB, here or in a climb
+                  back: the barometer only knows home.
   ENDING          the climb back if the guard asked for one, then the
                   pipeline is stopped, then SUCCESS: the tracks were flown,
                   the time budget ran out, or the guard ended the survey
@@ -198,6 +201,7 @@ class SearchPatternMission(BaseMission):
         self._target_up_m: Optional[float] = None
         self._recover_up_m: Optional[float] = None
         self._range_ground_at_s: Optional[float] = None  # when the rangefinder last gave the height, in the survey
+        self._ground_found = False  # the rangefinder has given the height since the mission began: no other height lowers the setpoint
         self._hold_point: Optional[Tuple[float, float]] = None
         self._speed_attempts = 0
         self._speed_pending = False
@@ -298,13 +302,16 @@ class SearchPatternMission(BaseMission):
 
         On a height that is not the rangefinder's the survey is flown
         BARO_MARGIN_M higher, so that the guard, which counts such a height
-        that much lower, is content at it.
+        that much lower, is content at it. Such a height never gives less
+        than the setpoint that stands, once the rangefinder has found the
+        ground.
         """
         height = self._height(context)
         if height is None:
             return None
+        self._ground_found = self._ground_found or height.source == RANGEFINDER
         margin = survey_height.BARO_MARGIN_M if (margin_on_baro and height.source != RANGEFINDER) else 0.0
-        return self._here(context)[2] + (wanted_m + margin - float(height.value_m))
+        return survey_height.setpoint_up(self._here(context)[2] + (wanted_m + margin - float(height.value_m)), self._target_up_m, height, self._ground_found)
 
     def _out_of_time(self, context: Any) -> bool:
         return context.seconds_since(self._started) >= self._time_budget_s
@@ -482,9 +489,15 @@ class SearchPatternMission(BaseMission):
         east, north, up = self._here(context)
         now_s = context.now().nanoseconds * 1.0e-9
         height = self._height(context)
+        self._ground_found = self._ground_found or (height is not None and height.source == RANGEFINDER)
         answer = self._guard.update(height, now_s)
+        standing_up = self._recover_up_m if self.recovering else self._target_up_m
         if answer.action == survey_height.ABORT:
-            climb = None if answer.climb_to_m is None or height is None else up + (answer.climb_to_m - float(height.value_m))
+            climb = None
+            if answer.climb_to_m is not None and height is not None:
+                climb = survey_height.setpoint_up(up + (answer.climb_to_m - float(height.value_m)), standing_up, height, self._ground_found)
+            else:
+                self._target_up_m = max(self._target_up_m, standing_up)  # nothing to climb by: a climb already asked for stands to the end
             return self._end(context, answer.reason, failed=answer.climb_to_m is None, climb_to_m=climb)
         if answer.action == survey_height.RECOVER:
             if self._revisit is not None:
@@ -492,10 +505,10 @@ class SearchPatternMission(BaseMission):
             if not self.recovering:
                 self.recovering = True
                 self._hold_point = (east, north)
-                self._recover_up_m = up
+                self._recover_up_m = survey_height.setpoint_up(up, standing_up, height, self._ground_found)
                 context.logger.warn(f"[{self.name}] survey waiting: {answer.reason}")
             if answer.climb_to_m is not None and height is not None:
-                self._recover_up_m = up + (answer.climb_to_m - float(height.value_m))
+                self._recover_up_m = survey_height.setpoint_up(up + (answer.climb_to_m - float(height.value_m)), self._recover_up_m, height, self._ground_found)
             # With nothing to climb by this tick (no height, or one the guard does not yet believe), the climb
             # already asked for stands.
             self._go(context, self._hold_point[0], self._hold_point[1], self._recover_up_m)
@@ -518,7 +531,7 @@ class SearchPatternMission(BaseMission):
         # The ground's height under the survey, followed slowly: the survey height is above the ground here. For
         # RANGE_GROUND_KEEP_S after the rangefinder last gave the height the setpoint stands: the rangefinder
         # knew where the ground is here, and the barometer, which answers while the vehicle is tilted at a turn
-        # or a start, only knows home.
+        # or a start, only knows home. After that another height may raise the setpoint, never lower it (_up_for).
         on_the_rangefinders_ground = (
             height is not None and height.source != RANGEFINDER and self._range_ground_at_s is not None and now_s - self._range_ground_at_s < RANGE_GROUND_KEEP_S
         )
