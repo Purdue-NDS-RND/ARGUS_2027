@@ -131,6 +131,25 @@ def test_the_arms_width_is_remembered_from_the_pictures_with_the_whole_x():
     assert ruler.arm_width_m == 0.5
 
 
+@pytest.mark.parametrize("held_m, mat_m", [(0.5, 0.1), (0.1, 0.5), (0.5, 0.2)])
+def test_a_wrong_memory_of_the_arms_width_is_put_right_by_the_next_pictures_of_a_whole_x(held_m, mat_m):
+    """The flight-safety review: a width remembered from another mat must not keep the detector from ever seeing this one."""
+    detector = gx.Detector()
+    for _ in range(gx.RULER_FRAMES):
+        detector.ruler.update(gx.Result(gx.XDetection(0.0, 0.0, 0.0, 100.0, 5.0, 0.9, {}, held_m, True)))
+    assert detector.ruler.arm_width_m == held_m
+    for count in range(1, gx.RULER_FRAMES + 1):
+        image, truth = sim_mat(mat_m, 12.0 - 0.2 * count, offset=(40.0, -25.0))
+        found = detector.detect(image)
+        assert found.x is not None and found.x.whole and off_by(found.x, truth) <= 2.0, count  # seen, whatever is remembered
+        if count > gx.RULER_FRAMES // 2:
+            assert detector.ruler.arm_width_m == pytest.approx(mat_m, rel=0.2), count  # outvoted by the eighth
+    image, truth = sim_mat(mat_m, 9.0, offset=(40.0, -25.0))
+    found = detector.detect(image)
+    assert found.bucket is not None and off_by(found.bucket, truth) <= 2.0
+    assert found.x.span_px == pytest.approx(ARM_SPAN_M * SIM_FOCAL_PX / 9.0, rel=0.15)
+
+
 @pytest.mark.parametrize("arm_m", ARMS_M)
 def test_down_a_descent_the_bucket_is_found_at_every_height_whatever_the_arms_width(arm_m):
     """A flight comes to the mat from above and goes down on the bucket: the sim's camera, 15 m to 0.9 m."""
