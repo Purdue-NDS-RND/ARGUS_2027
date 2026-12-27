@@ -13,9 +13,15 @@ vehicle arms, in sim time:
   - {at_s, kind: satellites, count, for_s}               the satellite count it reports
   - {at_s, kind: jam, for_s}                             jamming: position, velocity and satellites wander
   - {at_s, kind: dropout, for_s}                         no GPS at all
-  - {at_s, kind: rangefinder, scale, for_s}              the rangefinder reads `scale` times the true range
+  - {at_s, kind: rangefinder, scale, for_s}              the rangefinder reads `scale` times the true range (0.01 to 2:
+                                                         a reading outside the sensor's range is a reading lost)
   - {at_s, kind: mode, mode}                             the flight mode is changed, as the safety pilot's switch would
+    {at_s, after_climb_m, kind: mode, mode}              the same, `at_s` after the raw fix first shows that climb since arming
   - {at_s, kind: clear}                                  everything back as it was
+
+(A mode event may be timed from the climb, not from arming: the takeoff's lift-off comes 6.3 to 7.5 s after
+arming, and a switch that has to fall in the quarter of a second after the takeoff's end cannot be timed from
+there. The climb is the raw GPS fix's, at the 10 Hz this tool hears it.)
 
 (Nor is a mode change a GPS fault: it is how a flight with the takeover latch on is taken over at a set moment
 (PLT-09). It is sent from this tool's own MAVLink system, not the ground station's, so the ground-station
@@ -60,11 +66,13 @@ KINDS = {
     "jam": {"for_s"},
     "dropout": {"for_s"},
     "rangefinder": {"scale", "for_s"},
-    "mode": {"mode", "for_s"},  # for_s is carried (as None) by a checked event; a mode is not undone after a time
+    "mode": {"mode", "for_s", "after_climb_m"},  # for_s is carried (as None) by a checked event; a mode is not undone after a time
     "clear": set(),
 }
 TAKEOVER_MODES = ("LOITER", "ALT_HOLD", "STABILIZE", "BRAKE", "LAND", "RTL", "GUIDED")  # what a mode event may ask for
-RANGEFINDER_SCALE = (0.1, 2.0)  # what a rangefinder fault's `scale` may be
+# What a rangefinder fault's `scale` may be. The low end is for a reading lost near the ground: at 0.02 every height
+# under 5 m reads under 0.1 m, which is below the range of the flight controller's sensor and of the mission's.
+RANGEFINDER_SCALE = (0.01, 2.0)
 # What each fault is called in the two families of ArduPilot's SITL. {role: (4.6 name, later name)}.
 PARAMETER_NAMES = {
     "glitch_lat": ("SIM_GPS_GLITCH_X", "SIM_GPS1_GLTCH_X"),
@@ -111,6 +119,9 @@ def check_events(events: list) -> List[dict]:
                 raise InjectError(f"gps_events[{index}] (rangefinder) needs a scale between {RANGEFINDER_SCALE[0]:g} and {RANGEFINDER_SCALE[1]:g}, got {scale!r}")
         if event["kind"] == "mode" and event.get("mode") not in TAKEOVER_MODES:
             raise InjectError(f"gps_events[{index}] (mode) needs a mode, one of: {', '.join(TAKEOVER_MODES)}; got {event.get('mode')!r}")
+        climb = event.get("after_climb_m")
+        if climb is not None and (isinstance(climb, bool) or not isinstance(climb, (int, float)) or climb <= 0.0):
+            raise InjectError(f"gps_events[{index}] (mode): after_climb_m is a climb in metres, above zero; got {climb!r}")
         if event["kind"] == "mode" and for_s is not None:
             raise InjectError(f"gps_events[{index}] (mode) takes no for_s: a mode is not changed back after a time; give a second mode event")
         checked.append({**event, "at_s": at_s, "for_s": for_s})
@@ -168,33 +179,45 @@ def changes_for(event: dict, latitude_deg: float, defaults: Dict[str, float]) ->
 
 
 class Schedule:
-    """What to set and when, in seconds since the vehicle armed."""
+    """What to set and when, in seconds since the vehicle armed, or since it had climbed so far."""
 
     def __init__(self, events: list, latitude_deg: float, defaults: Dict[str, float]) -> None:
-        self._steps: List[Tuple[float, Dict[str, float], dict]] = []
+        self._steps: List[Tuple[float, Dict[str, float], dict, Optional[float]]] = []
         for event in check_events(events):
             on, off = changes_for(event, latitude_deg, defaults)
-            self._steps.append((event["at_s"], on, {"event": event["kind"], "what": "on", **{k: v for k, v in event.items() if k not in ("kind", "for_s")}}))
+            climb = None if event.get("after_climb_m") is None else float(event["after_climb_m"])
+            self._steps.append((event["at_s"], on, {"event": event["kind"], "what": "on", **{k: v for k, v in event.items() if k not in ("kind", "for_s")}}, climb))
             if event["for_s"] is not None and off:
-                self._steps.append((event["at_s"] + event["for_s"], off, {"event": event["kind"], "what": "off", "at_s": event["at_s"] + event["for_s"]}))
+                self._steps.append((event["at_s"] + event["for_s"], off, {"event": event["kind"], "what": "off", "at_s": event["at_s"] + event["for_s"]}, None))
         self._steps.sort(key=lambda step: step[0])
-        self._next = 0
+        self._waiting = list(self._steps)
 
     def __len__(self) -> int:
         return len(self._steps)
 
-    def due(self, since_arm_s: float) -> List[Tuple[Dict[str, float], dict]]:
-        """The steps whose time has come, in order, each once."""
+    @property
+    def climbs(self) -> set:
+        """The climbs some step is timed from."""
+        return {step[3] for step in self._steps if step[3] is not None}
+
+    def due(self, since_arm_s: float, since_climb_s: Optional[Dict[float, float]] = None) -> List[Tuple[Dict[str, float], dict]]:
+        """The steps whose time has come, in order, each once.
+
+        `since_climb_s` is {a climb in metres: seconds since the vehicle first showed it}; a step timed from a
+        climb not in it waits.
+        """
         found = []
-        while self._next < len(self._steps) and self._steps[self._next][0] <= since_arm_s:
-            _at, values, about = self._steps[self._next]
-            found.append((values, about))
-            self._next += 1
+        for step in list(self._waiting):
+            at, values, about, climb = step
+            since = since_arm_s if climb is None else (since_climb_s or {}).get(climb)
+            if since is not None and at <= since:
+                found.append((values, about))
+                self._waiting.remove(step)
         return found
 
     @property
     def done(self) -> bool:
-        return self._next >= len(self._steps)
+        return not self._waiting
 
 
 def fix_step_m(before: Tuple[float, float], after: Tuple[float, float]) -> Tuple[float, float]:
@@ -381,6 +404,8 @@ def run(run_dir: Path, url: str = "udpin:127.0.0.1:14553") -> dict:
                     return True
         return False
 
+    ground_alt: Optional[float] = None
+    climbed_at: Dict[float, float] = {}
     while not stopping.is_set():
         if time.monotonic() - asked_at > 2.0:  # the raw fix at 10 Hz on this link, and keep asking
             master.mav.command_long_send(
@@ -416,7 +441,13 @@ def run(run_dir: Path, url: str = "udpin:127.0.0.1:14553") -> dict:
             continue
         if schedule is None:  # a glitch in metres needs the latitude, which the first raw fix gives
             schedule = Schedule(events, last_fix[1], defaults)
-        for values, about in schedule.due(now - armed_at):
+        if ground_alt is None:  # the raw fix's altitude on the ground, armed: a climb is counted from it
+            ground_alt = raw["altitude_m"]
+        for climb in schedule.climbs:
+            if climb not in climbed_at and raw["altitude_m"] - ground_alt >= climb:
+                climbed_at[climb] = now
+                print(f"gps events: the raw fix shows a climb of {climb:g} m at {now - armed_at:.1f} s after arming", flush=True)
+        for values, about in schedule.due(now - armed_at, {climb: now - t for climb, t in climbed_at.items()}):
             before = last_fix
             confirmed = set_parameters(values)
             if about["event"] == "mode":
