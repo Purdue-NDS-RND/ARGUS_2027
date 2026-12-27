@@ -16,8 +16,9 @@ For each flight of sim/run_scenarios.sh:
                                 followed, and a frame it gave up on
 
 Beside each step is what the vehicle did in the RESPONSE_S after it: its top speed (SIM2), its largest lean (ATT) and
-its height above where it stood when the log began (SIM2). A step is called a slide when it went back by more than
-half within its own following and took over SLIDE_S to come to rest. A line of ArduPilot's own that says "Crash" is
+its height above where it stood when the log began (SIM2). A step is called a slide when it was 1 m or more at its
+furthest and came to rest less than half of that from where it began (the replay's own settling is not asked for: ArduPilot
+logs no PSCN while Guided flies an attitude, so a log flown with the hold has a gap there). A line of ArduPilot's own that says "Crash" is
 in the row whatever the run's status: a flight marked INVALID for another reason may be a vehicle on the ground.
 
 and the mark, flight by flight:
@@ -50,7 +51,6 @@ import step_replay  # noqa: E402
 
 MOVED_M = 0.3
 BUCKET_M = 0.5
-SLIDE_S = 2.0
 RESPONSE_S = recovery_ekf.RESPONSE_S
 FOLLOWED = re.compile(r"\[(\d+\.\d+)\] \[mission_executor\]: \[\w+\] position step followed: the local frame moved east ([+-]\d+\.\d+) m, north ([+-]\d+\.\d+) m \(in all east ([+-]\d+\.\d+) m, north ([+-]\d+\.\d+) m\)")
 GAVE_UP = re.compile(r"\[(\d+\.\d+)\] \[mission_executor\]: \[\w+\] position step: the local position can no longer be followed \((.*)\): it is no position")
@@ -133,7 +133,7 @@ def flight(run_dir: Path, logs_dir: Path = ekf_log.SITL_LOGS) -> dict:
                     "apart_m": None if mine is None or really is None else round(math.hypot(mine["step_en"][0] - really[0], mine["step_en"][1] - really[1]), 3),
                     "vehicle_moved_after_m": after,
                     "vehicle_moved_before_m": before,
-                    "slid": bool(really is not None and step.get("largest_m") and step["largest_m"] >= 1.0 and math.hypot(*really) <= 0.5 * step["largest_m"] and step.get("settled_s", step["began_s"]) - step["began_s"] > SLIDE_S),
+                    "slid": bool(really is not None and step.get("largest_m") and step["largest_m"] >= 1.0 and math.hypot(*really) <= 0.5 * step["largest_m"]),
                     **did[index],
                 }
             )
