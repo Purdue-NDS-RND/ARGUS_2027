@@ -1,0 +1,10 @@
+# Added to a recovery flight's sitl.parm only when it flies on EKF3 (--estimator ekf3). Read by
+# sim/scenario/build.py after sim/params/recovery.parm; one "NAME value" a line.
+#
+# Source set 2 takes its velocity from optical flow (EK3_SRC2_VELXY 5 in recovery.parm). On EKF3, ArduCopter
+# 4.6.3 refuses to arm with that unless the flow sensor is enabled, which is FLOW_TYPE not 0
+# (AP_NavEKF_Source::pre_arm_check: "EK3 sources require OpticalFlow"). 5 is the aircraft's value
+# (docs/fc/recovery.parm): flow sent by the companion as OPTICAL_FLOW. A test holds the two together.
+# It names where flow would come from and nothing more: no flow is sent, and nothing selects source set 2.
+# The default estimator makes no such check, and its sitl.parm is left as it was.
+FLOW_TYPE 5

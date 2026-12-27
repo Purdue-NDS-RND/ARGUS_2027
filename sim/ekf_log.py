@@ -3,6 +3,7 @@
 
   python3 sim/ekf_log.py offsets <log.BIN>... [--json <file>]      EKF3's position (XKF1) against the simulator's (SIM2)
   python3 sim/ekf_log.py glitches <log.BIN>...                     what the position estimate did in each GPS fault
+  python3 sim/ekf_log.py sources <log.BIN>...                      FLOW_TYPE, the EKF source set flown, and any optical flow received
   python3 sim/ekf_log.py readback <run folder> --since <epoch s>   which estimator the flight was really flown on
 
 The sim's default flies ArduPilot on the simulator's own state (AHRS_EKF_TYPE
@@ -15,6 +16,8 @@ position is from the truth:
   SIM2  the simulator's, metres north, east and down of where the vehicle started
   POS   the position the vehicle flies on (the simulator's under 10, EKF3's under 3)
   SIM   the simulator's, as latitude and longitude
+  XKFS  EKF3's sensor selection, per core: SS is the source set in use, 0 for set 1
+  OF    one optical flow sample the flight controller took in
 
 `offsets` compares XKF1 with SIM2 on the ground, hovering and moving, and
 leaves out the samples of a GPS fault (while any SIM_GPS parameter is off its
@@ -23,6 +26,11 @@ through each fault and the SETTLE_S after it: "jumped" is a step of JUMP_M
 within STEP_S, "moved slowly" the same distance without such a step, "held"
 neither. `jump_after_s` counts from the fault's start and `off_for_s` is how
 long the position stayed JUMP_M or more from where it had been.
+
+`sources` says what EKF3 could have navigated on: FLOW_TYPE (a recovery
+flight on EKF3 names a flow sensor, because source set 2 would use one), the
+source set of every XKFS sample, and how many flow samples arrived. Exit code
+1 when a log left source set 1, took in flow, or has no XKFS to say.
 
 `readback` finds the dataflash log a flight left (the files in SITL's log
 folder written since the flight began), reads AHRS_EKF_TYPE from it and
@@ -70,13 +78,17 @@ class EkfLog:
     sim: List[Tuple[float, float, float, float, float]] = field(default_factory=list)  # (s, north, east, down, horizontal speed)
     estimate: List[Tuple[float, float, float]] = field(default_factory=list)  # POS: (s, latitude, longitude)
     truth: List[Tuple[float, float, float]] = field(default_factory=list)  # SIM: (s, latitude, longitude)
+    source_set_samples: Dict[int, int] = field(default_factory=dict)  # XKFS: source set (1 to 3) -> samples, all cores
+    source_set_changes: List[Tuple[float, int]] = field(default_factory=list)  # (s, the set it changed to)
+    flow_samples: int = 0  # OF: optical flow samples the flight controller took in
     last_s: float = 0.0
 
 
 def read_log(path) -> EkfLog:
     log = EkfLog()
     last: Dict[str, float] = {}
-    for name, row in dataflash_params.messages(path, ("PARM", "XKF1", "SIM2", "POS", "SIM")):
+    source_set: Optional[int] = None
+    for name, row in dataflash_params.messages(path, ("PARM", "XKF1", "SIM2", "POS", "SIM", "XKFS", "OF")):
         t = float(row.get("TimeUS", 0)) * 1.0e-6
         log.last_s = max(log.last_s, t)
         if name == "PARM":
@@ -94,12 +106,55 @@ def read_log(path) -> EkfLog:
             log.estimate.append((t, row["Lat"] * 1.0e-7, row["Lng"] * 1.0e-7))
         elif name == "SIM" and "Lat" in row:
             log.truth.append((t, row["Lat"] * 1.0e-7, row["Lng"] * 1.0e-7))
+        elif name == "XKFS" and "SS" in row:
+            now = int(row["SS"]) + 1  # logged from 0; the parameters (EK3_SRC1_, EK3_SRC2_) and the command count from 1
+            log.source_set_samples[now] = log.source_set_samples.get(now, 0) + 1
+            if source_set is not None and now != source_set:
+                log.source_set_changes.append((t, now))
+            source_set = now
+        elif name == "OF":
+            log.flow_samples += 1
     return log
 
 
 def ekf_type(log: EkfLog) -> Optional[int]:
     value = log.params.get("AHRS_EKF_TYPE")
     return None if value is None else int(value)
+
+
+def sources(log: EkfLog) -> dict:
+    """What EKF3 could have navigated on: the flow sensor named, the source sets flown, the flow samples taken in.
+
+    `problem` is empty only for a flight that stayed on source set 1 and took in no optical flow."""
+    flow_type = log.params.get("FLOW_TYPE")
+    sets = sorted(log.source_set_samples)
+    problems = []
+    if not sets:
+        problems.append("the log has no XKFS, so nothing says which source set was flown")
+    for t, now in log.source_set_changes:
+        problems.append(f"EKF3 went to source set {now} at {t:.1f} s")
+    if sets and not log.source_set_changes and sets != [1]:
+        problems.append(f"EKF3 flew on source set {sets[0]} throughout")
+    if log.flow_samples:
+        problems.append(f"the flight controller took in {log.flow_samples} optical flow samples")
+    return {
+        "flow_type": None if flow_type is None else int(flow_type),
+        "source_sets": sets,
+        "source_set_samples": sum(log.source_set_samples.values()),
+        "source_set_changes": [{"t": t, "to": now} for t, now in log.source_set_changes],
+        "flow_samples": log.flow_samples,
+        "problem": "; ".join(problems),
+    }
+
+
+def sources_line(log: EkfLog) -> str:
+    found = sources(log)
+    flow = "not in the log" if found["flow_type"] is None else str(found["flow_type"])
+    if found["source_sets"] == [1]:
+        sets = f"source set 1 in all {found['source_set_samples']} XKFS samples"
+    else:
+        sets = "source sets " + (", ".join(str(item) for item in found["source_sets"]) or "unknown") + f" in {found['source_set_samples']} XKFS samples"
+    return f"AHRS_EKF_TYPE {ekf_type(log)}  FLOW_TYPE {flow}  {sets}  {found['flow_samples']} optical flow samples (OF)" + (f"  ({found['problem']})" if found["problem"] else "")
 
 
 def fault_windows(log: EkfLog) -> List[Tuple[float, float]]:
@@ -270,7 +325,7 @@ def readback(run_dir: Path, logs_dir: Path = SITL_LOGS, since_s: float = 0.0) ->
         manifest = {}
     asked = manifest.get("estimator", DEFAULT_ESTIMATOR)
     wanted = AHRS_EKF_TYPE_OF.get(asked)
-    report = {"asked": asked, "wanted_ahrs_ekf_type": wanted, "logs": [], "ahrs_ekf_type": [], "matches": None, "problem": "", "offsets": [], "glitches": []}
+    report = {"asked": asked, "wanted_ahrs_ekf_type": wanted, "logs": [], "ahrs_ekf_type": [], "matches": None, "problem": "", "offsets": [], "glitches": [], "sources": []}
     problems = []
     for path in flight_logs(logs_dir, since_s):
         try:
@@ -282,6 +337,7 @@ def readback(run_dir: Path, logs_dir: Path = SITL_LOGS, since_s: float = 0.0) ->
         report["ahrs_ekf_type"].append(ekf_type(log))
         report["offsets"].append(offsets(log))
         report["glitches"].append(glitches(log))
+        report["sources"].append(sources(log))  # recorded, not judged: what a flight may fly on is its scenario's business
         if ekf_type(log) != wanted:
             problems.append(f"{path.name} says AHRS_EKF_TYPE {ekf_type(log)} where estimator {asked} is {wanted}")
         changed = [f"{value:g} at {t:.1f} s" for t, name, value in log.changes if name == "AHRS_EKF_TYPE"]
@@ -329,6 +385,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     offsets_parser.add_argument("--json", type=Path, help="also write every log's numbers here")
     glitches_parser = sub.add_parser("glitches")
     glitches_parser.add_argument("logs", nargs="+", type=Path)
+    sources_parser = sub.add_parser("sources")
+    sources_parser.add_argument("logs", nargs="+", type=Path)
     readback_parser = sub.add_parser("readback")
     readback_parser.add_argument("run_dir", type=Path)
     readback_parser.add_argument("--logs", type=Path, default=SITL_LOGS, help="SITL's dataflash folder (default sim/.state/sitl/logs)")
@@ -338,12 +396,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         report = readback(args.run_dir, args.logs, args.since)
         print("estimator: " + summary_line(report["asked"], report))
         return 0 if report["matches"] else 1
-    rows = []
+    rows, left_set_1 = [], False
     for path in args.logs:
         try:
             log = read_log(path)
         except OSError as error:
             print(f"{path}: {error}", file=sys.stderr)
+            continue
+        if args.action == "sources":
+            print(f"{path.name}  {sources_line(log)}")
+            left_set_1 = left_set_1 or bool(sources(log)["problem"])
             continue
         if args.action == "glitches":
             for item in glitches(log):
@@ -361,7 +423,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"{path.name}  AHRS_EKF_TYPE {ekf_type(log)}  horizontal median/p95/max m: {cells}" + (f"  ({found['problem']})" if found["problem"] else ""))
     if args.action == "offsets" and args.json:
         args.json.write_text(json.dumps({"logs": rows}, indent=2) + "\n")
-    return 0
+    return 1 if left_set_1 else 0
 
 
 if __name__ == "__main__":

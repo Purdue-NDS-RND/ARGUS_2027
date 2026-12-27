@@ -27,7 +27,8 @@ variant "off" it runs on wall time like every other.
 `--estimator` is what ArduPilot takes its position from. "sim", the default,
 writes nothing: SITL's own default flies on the simulator's state
 (AHRS_EKF_TYPE 10), as every run has. "ekf3" adds AHRS_EKF_TYPE 3 to
-sitl.parm, so the vehicle flies on EKF3 as the aircraft does. scenario.json
+sitl.parm, so the vehicle flies on EKF3 as the aircraft does; a recovery
+flight also gets sim/params/recovery_ekf3.parm (FLOW_TYPE 5). scenario.json
 records which, under `estimator`.
 """
 
@@ -289,6 +290,8 @@ _SUN_DIRECTION = re.compile(r'(<light type="directional" name="sun">.*?<directio
 # the Gazebo backend (it takes ranges Gazebo would have to send) and fails the pre-arm check: tried under SIM-05.
 SITL_BASE_PARAMS = {"SIM_TERRAIN": 0}
 RECOVERY_PARM = SIM_DIR / "params" / "recovery.parm"
+# What a recovery flight gets besides, on EKF3 only: the flow sensor EKF3's arming check asks for (see the file).
+RECOVERY_EKF3_PARM = SIM_DIR / "params" / "recovery_ekf3.parm"
 # What each estimator adds to sitl.parm, after everything else. The default adds nothing: the file is the one it
 # always was, and SITL flies on its own default.
 ESTIMATOR_PARAMS = {DEFAULT_ESTIMATOR: {}, "ekf3": {"AHRS_EKF_TYPE": AHRS_EKF_TYPE_OF["ekf3"]}}
@@ -741,7 +744,10 @@ def build_run(
     (run_dir / "bridge.yaml").write_text((SIM_DIR / profile["bridge"]).read_text())
     # With something to let go or take hold of, the flight controller gets the sim's gripper and sprayer outputs.
     # A flight of the recovery vehicle gets the recovery parameters (sim/params/recovery.parm); the scenario's own come last.
+    # On EKF3 it also gets recovery_ekf3.parm; on the default estimator nothing is added, and the file is as it was.
     recovery = read_parm(RECOVERY_PARM) if scenario.sensor_profile == "recovery" else {}
+    if recovery and estimator == "ekf3":
+        recovery.update(read_parm(RECOVERY_EKF3_PARM))
     sitl = {**SITL_BASE_PARAMS, **(payload_bridge.SITL_PARAMS if bridge else {}), **recovery, **scripting, **scenario.sitl_params, **ESTIMATOR_PARAMS[estimator]}
     (run_dir / "sitl.parm").write_text("".join(f"{name} {value:g}\n" for name, value in sitl.items()))
     if preflight is not None:

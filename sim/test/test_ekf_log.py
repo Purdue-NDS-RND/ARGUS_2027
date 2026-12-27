@@ -20,7 +20,9 @@ XKF1_FMT = logs.fmt(30, "XKF1", "QBccCfffffffccce", "TimeUS,C,Roll,Pitch,Yaw,VN,
 SIM2_FMT = logs.fmt(31, "SIM2", "QffffffffB", "TimeUS,PN,PE,PD,VN,VE,VD,As,ASpdU,UFC")
 POS_FMT = logs.fmt(32, "POS", "QLLfff", "TimeUS,Lat,Lng,Alt,RelHomeAlt,RelOriginAlt")
 SIM_FMT = logs.fmt(33, "SIM", "QccCfLLffff", "TimeUS,Roll,Pitch,Yaw,Alt,Lat,Lng,Q1,Q2,Q3,Q4")
-FORMATS = [logs.FMT_FMT, logs.PARM_FMT, logs.MSG_FMT, XKF1_FMT, SIM2_FMT, POS_FMT, SIM_FMT]
+XKFS_FMT = logs.fmt(34, "XKFS", "QBBBBBBBBB", "TimeUS,C,MI,BI,GI,AI,SS,GPS_GTA,GPS_CHK_WAIT,MAG_FUSION")
+OF_FMT = logs.fmt(35, "OF", "QBffff", "TimeUS,Qual,flowX,flowY,bodyX,bodyY")
+FORMATS = [logs.FMT_FMT, logs.PARM_FMT, logs.MSG_FMT, XKF1_FMT, SIM2_FMT, POS_FMT, SIM_FMT, XKFS_FMT, OF_FMT]
 HOME = (341750000, -1184825000)
 METRES_PER_E7 = 0.0111319
 
@@ -43,6 +45,15 @@ def pos(t, north, east):
 
 def sim(t, north, east):
     return HEAD + bytes([33]) + struct.pack("<QhhHfiiffff", int(t * 1e6), 0, 0, 0, 0.0, *_latlon(north, east), 1.0, 0.0, 0.0, 0.0)
+
+
+def xkfs(t, source_set, core=0):
+    """EKF3's sensor selection; `source_set` is as logged, 0 for source set 1."""
+    return HEAD + bytes([34]) + struct.pack("<QBBBBBBBBB", int(t * 1e6), core, 0, 0, 0, 0, source_set, 1, 0, 1)
+
+
+def flow_sample(t):
+    return HEAD + bytes([35]) + struct.pack("<QBffff", int(t * 1e6), 200, 0.1, 0.0, 0.1, 0.0)
 
 
 def parm_at(t, name, value):
@@ -153,6 +164,48 @@ def test_no_fault_no_glitches(tmp_path):
     assert ekf_log.glitches(ekf_log.read_log(write_log(tmp_path / "a.BIN", flight()))) == []
 
 
+# --- EKF3's sources: the flow sensor, the source set, and whether any flow arrived ----
+
+
+def selection(sets):
+    """A flight in which both cores log the source set every 0.5 s: `sets(t)` is the set as logged."""
+    return [xkfs(step * 0.5, sets(step * 0.5), core) for step in range(0, 120) for core in (0, 1)]
+
+
+def test_the_sources_of_a_flight_that_stayed_on_set_1_with_a_flow_sensor_named_and_nothing_from_it(tmp_path):
+    log = ekf_log.read_log(write_log(tmp_path / "a.BIN", flight() + selection(lambda t: 0) + [parm_at(0.0, "FLOW_TYPE", 5.0)], ekf_type=3.0))
+    found = ekf_log.sources(log)
+    assert found == {"flow_type": 5, "source_sets": [1], "source_set_samples": 240, "source_set_changes": [], "flow_samples": 0, "problem": ""}
+
+
+def test_a_flight_sent_to_source_set_2_says_when(tmp_path):
+    log = ekf_log.read_log(write_log(tmp_path / "a.BIN", flight() + selection(lambda t: 1 if 20.0 <= t < 30.0 else 0), ekf_type=3.0))
+    found = ekf_log.sources(log)
+    assert found["flow_type"] is None and found["source_sets"] == [1, 2]
+    assert found["source_set_changes"] == [{"t": 20.0, "to": 2}, {"t": 30.0, "to": 1}]
+    assert "source set 2" in found["problem"] and "20.0 s" in found["problem"]
+
+
+def test_flow_that_reached_the_flight_controller_is_counted(tmp_path):
+    log = ekf_log.read_log(write_log(tmp_path / "a.BIN", flight() + selection(lambda t: 0) + [flow_sample(12.0), flow_sample(12.1)], ekf_type=3.0))
+    found = ekf_log.sources(log)
+    assert found["flow_samples"] == 2 and "2 optical flow samples" in found["problem"]
+
+
+def test_a_log_with_no_sensor_selection_cannot_say_which_set_was_flown(tmp_path):
+    found = ekf_log.sources(ekf_log.read_log(write_log(tmp_path / "a.BIN", flight(), ekf_type=3.0)))
+    assert found["source_sets"] == [] and found["source_set_samples"] == 0 and "no XKFS" in found["problem"]
+
+
+def test_the_command_line_names_each_logs_sources(tmp_path, capsys):
+    path = write_log(tmp_path / "a.BIN", flight() + selection(lambda t: 0) + [parm_at(0.0, "FLOW_TYPE", 5.0)], ekf_type=3.0)
+    assert ekf_log.main(["sources", str(path)]) == 0
+    assert "a.BIN  AHRS_EKF_TYPE 3  FLOW_TYPE 5  source set 1 in all 240 XKFS samples  0 optical flow samples (OF)" in capsys.readouterr().out
+    other = write_log(tmp_path / "b.BIN", flight() + selection(lambda t: 1 if t >= 20.0 else 0), ekf_type=3.0)
+    assert ekf_log.main(["sources", str(path), str(other)]) == 1  # one of them left set 1
+    assert "b.BIN" in capsys.readouterr().out
+
+
 # --- the readback after a flight -------------------------------------------------
 
 
@@ -179,6 +232,7 @@ def test_the_readback_takes_the_estimator_from_the_flights_own_log(tmp_path):
     assert json.loads((run_dir / ekf_log.READBACK_FILE).read_text()) == report
     assert ekf_log.read_readback(run_dir) == report
     assert abs(report["offsets"][0]["hover"]["horizontal_median_m"] - 0.5) < 1e-3
+    assert report["sources"] == [ekf_log.sources(ekf_log.read_log(new))] and report["sources"][0]["flow_type"] is None
 
 
 def test_the_readback_says_when_the_flight_was_on_another_estimator(tmp_path):
