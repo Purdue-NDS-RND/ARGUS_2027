@@ -133,6 +133,7 @@ class MissionExecutorNode(Node):
         self._localisation_control_client = None
         self._marker_tracks = None
         self._gps_health = None
+        self._position_step = None
         self._target_estimator = None
         self._precision_loiter = None
         self._time_health = None
@@ -169,6 +170,7 @@ class MissionExecutorNode(Node):
         from .frame_time import attach_ground_height, attach_pose_buffer
         from .gps_health import attach_gps_health
         from .gps_route import attach_mission_upload
+        from .position_step import attach_position_step
         from .height_estimator import attach_height_estimator
         from .precision_loiter import attach_precision_loiter
         from .recovery_flight import attach_home_height
@@ -221,13 +223,21 @@ class MissionExecutorNode(Node):
         self._gps_health = attach_gps_health(
             self, [mission.spec for mission in self._sequence]
         )
+        # None unless a mission has the position_step_guard flag on: then the
+        # follower of the local position's own steps (position_step.py), fed
+        # by its own subscription to the pose.
+        self._position_step = attach_position_step(
+            self, [mission.spec for mission in self._sequence], self._pose_buffer
+        )
         # None unless a mission has the use_target_estimator flag on: then the
         # target estimator (FND-06), fed by its own subscriptions and timer.
+        # With the position step guard, its tracks move by the guard's shifts.
         self._target_estimator = attach_target_estimator(
             self,
             [mission.spec for mission in self._sequence],
             self._pose_buffer,
             self._ground_height,
+            *(() if self._position_step is None else (self._position_step,)),
         )
         # None unless a mission has the precision_loiter_bridge flag on: then
         # the estimator's bullseye track goes to MAVROS's landing_target plugin

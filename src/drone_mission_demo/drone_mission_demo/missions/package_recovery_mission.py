@@ -52,6 +52,20 @@ within 4 m (and the drift allowed for; never more than REC-7's 10 m) of
 where the return point was thought to be. The detector node's flags of the
 same names are what finds them.
 
+`position_step_guard`: each tick the mission asks the executor's position
+step guard (`context.position_step()`, drone_mission_core/position_step.py)
+what the local frame has done. What the mission itself keeps in that frame
+(the pickup's place, the boundary's corners, where the track was last) is
+moved by the frame's shift, and the flight is given the guard's word, by
+which it moves what it holds, holds through the step, and flies home in the
+local frame with a landing for its abort (recovery_flight.py). A hold's
+setpoint is the point or, on a tick the frame has moved, a zero velocity
+(`set_local_velocity_setpoint`). A frame the guard can no longer follow is
+no position: the pose is not given to the flight. A latitude and longitude
+placed after a step is placed where it was before it and moved by the
+shift: the flight controller's own latitude and longitude moved with its
+position.
+
 The configuration is checked when the mission is constructed, so numbers
 that cannot be flown stop the executor on the ground. The mechanism's and
 the aircraft's numbers (`hook_below_m`, `suspension_length_m`, `vehicle_kg`,
@@ -78,6 +92,7 @@ CONFIRMED = "CONFIRMED"
 HOME_CLASSES = (("marker_homing", "home_marker"), ("keyframe_homing", "takeoff_point"))
 HOMING_MAX_SIGMA_M = 0.5  # a track less sure of its place than this is not a place to set a bucket down on
 SOURCE_FLAG = "ekf_source_switching"  # gps_health.FLAG (a test holds the two together)
+STEP_FLAG = "position_step_guard"  # position_step.FLAG (a test holds the two together)
 STATIC_TARGET_STATES = ("ACQUIRE", "APPROACH", "CENTRE", "CONE_DESCENT")  # the bucket is tracked and stands on the ground
 SOURCE_SET_BACK_STATES = ("TRANSIT", "ACQUIRE", "SEARCH", "RETURN")  # where the mission lets the flight controller go back to the GPS's source set
 LOG_EVERY_S = 2.0
@@ -101,6 +116,8 @@ class PackageRecoveryMission(BaseMission):
         self._enabled = bool(get_feature_flag(spec.features, FLAG))
         # REC-6: the GPS health monitor's word and the flight controller's source set. Off: a fix is trusted as before, and nothing is commanded.
         self._source_switching = self._enabled and bool(get_feature_flag(spec.features, SOURCE_FLAG))
+        # The position step guard: off, the executor's guard is never asked and nothing here moves.
+        self._step_guard = self._enabled and bool(get_feature_flag(spec.features, STEP_FLAG))
         self.flight: Any = None
         if not self._enabled:
             return
@@ -171,6 +188,10 @@ class PackageRecoveryMission(BaseMission):
             context.logger.warn(f"[{self.name}] the return target is marker {self.plan.return_target.marker}: the recovery detector's home_marker_id must be {self.plan.return_target.marker} (it is not checked from here)")
         self._last_log_s = -1.0e9
         self._abort_mode: Optional[str] = None  # what the executor was last told
+        # The position step guard (flag position_step_guard): how far the mission's own places have been moved, and what the log last said.
+        self._step_shift: Tuple[float, float] = (0.0, 0.0)
+        self._step_began_at: Tuple[float, float] = (0.0, 0.0)
+        self._step_said: Tuple[int, bool, bool] = (0, False, False)  # steps, following, lost
         # REC-6 (flag ekf_source_switching): the flight controller's source set, by its acknowledgements. None with the flag off.
         self._source_switch: Any = None
         if self._source_switching:
@@ -299,18 +320,57 @@ class PackageRecoveryMission(BaseMission):
         if said:
             context.logger.warn(f"[{self.name}] {said}")
 
+    # --- the local frame's own steps (flag position_step_guard) ---------------------------
+
+    def _watch_step(self, context: Any) -> Any:
+        """Ask the guard, move what the mission keeps in the local frame by what the frame has moved, and say what happened."""
+        state = context.position_step()
+        if state is None:
+            return None  # no guard on the executor: as without the flag
+        east, north = float(state.shift[0]) - self._step_shift[0], float(state.shift[1]) - self._step_shift[1]
+        steps, following, lost = self._step_said
+        if state.steps > steps:
+            self._step_began_at = self._step_shift
+        if east or north:
+            self._step_shift = (float(state.shift[0]), float(state.shift[1]))
+
+            def moved(point: Any) -> Any:
+                return None if point is None else (point[0] + east, point[1] + north)
+
+            self._placed, self._near = moved(self._placed), moved(self._near)
+            if self._boundary is not None:
+                self._boundary = tuple(moved(corner) for corner in self._boundary)
+        if state.lost and not lost:
+            context.logger.error(f"[{self.name}] position step: the local position can no longer be followed ({state.lost}): it is no position from here on")
+        elif state.steps > steps:
+            context.logger.warn(f"[{self.name}] position step: the local position stepped (east {east:+.2f} m, north {north:+.2f} m so far); following it, and holding")
+        elif following and not state.following and not state.lost:
+            own = (self._step_shift[0] - self._step_began_at[0], self._step_shift[1] - self._step_began_at[1])
+            context.logger.warn(
+                f"[{self.name}] position step followed: the local frame moved east {own[0]:+.2f} m, north {own[1]:+.2f} m "
+                f"(in all east {self._step_shift[0]:+.2f} m, north {self._step_shift[1]:+.2f} m); holding a second more"
+            )
+        self._step_said = (int(state.steps), bool(state.following), bool(state.lost))
+        return state
+
     # --- the context in, the command out -----------------------------------------------
 
     def _read(self, context: Any) -> Any:
         rf = self._rf
         now_s = context.now().nanoseconds * 1.0e-9
         values: dict = {"now_s": now_s, "ack": self._ack}
+        # Before the pose is read: the guard is given the newest pose first, so its word covers the pose of this tick.
+        step = self._watch_step(context) if self._step_guard else None
+        if step is not None:
+            values["step"] = rf.FrameStep((float(step.shift[0]), float(step.shift[1])), bool(step.hold) and not step.lost, int(step.steps))
         pose = context.local_pose
         state = getattr(context, "mavros_state", None)
         stamp = None if pose is None else _stamp_s(pose)
         # A position counts while the flight controller is connected and the pose is of this moment.
         if pose is not None and (state is None or not getattr(state, "connected", False) or stamp is None or not -0.1 <= now_s - stamp <= POSE_MAX_AGE_S):
             pose = None
+        if step is not None and step.lost:
+            pose = None  # a frame that stepped and could not be followed: where the vehicle is in it says nothing of where anything else is
         values["mode"] = getattr(state, "mode", None)
         if pose is not None:
             position = pose.pose.position
@@ -339,11 +399,12 @@ class PackageRecoveryMission(BaseMission):
         if self._placed is None and self._pickup_latlon is not None:
             placed = context.latlon_to_local_enu(*self._pickup_latlon)
             if placed is not None:
-                self._placed = (float(placed[0]), float(placed[1]))
+                # (with the position step guard: placed where it was before any step, and moved by the frame's shift)
+                self._placed = (float(placed[0]) + self._step_shift[0], float(placed[1]) + self._step_shift[1])
         if self._boundary_latlon is not None and self._boundary is None:
             placed = [context.latlon_to_local_enu(lat, lon) for lat, lon in self._boundary_latlon]
             if all(point is not None for point in placed):
-                self._boundary = tuple((float(point[0]), float(point[1])) for point in placed)
+                self._boundary = tuple((float(point[0]) + self._step_shift[0], float(point[1]) + self._step_shift[1]) for point in placed)
         values["boundary"] = self._boundary
         # (With a boundary given, the pickup is not handed over until the boundary can be placed too: CHECKS waits.)
         values["pickup_en"] = self._placed if self._boundary_latlon is None or self._boundary is not None else None
@@ -367,6 +428,10 @@ class PackageRecoveryMission(BaseMission):
         if command.mode is not None:
             context.clear_all_setpoints()  # the flight controller's own landing: nothing of ours is commanded over it
             context.request_mode_change(command.mode)
+        elif command.frame == rf.LOCAL and command.zero_velocity:
+            # A hold for a step of the local frame, on a tick the frame has moved (recovery_flight._hold_for_step).
+            context.clear_global_position_setpoint()
+            context.set_local_velocity_setpoint(0.0, 0.0, 0.0, yaw_deg=yaw_deg)
         elif command.frame == rf.LOCAL:
             context.clear_global_position_setpoint()
             context.set_local_position_setpoint(command.e, command.n, command.up, yaw_deg=yaw_deg)

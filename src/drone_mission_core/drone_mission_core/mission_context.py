@@ -439,6 +439,23 @@ class MissionContext:
             future.add_done_callback(done_callback)
         return future
 
+    def position_step(self):
+        """What the position step guard says of the local frame now (position_step.StepState), or None with the position_step_guard flag off.
+
+        The newest pose is given to the guard first, so the answer covers the pose `local_pose` returns on this tick
+        even when the guard's own subscription has not had it yet (the guard counts a pose once).
+        """
+        guard = getattr(self._node, "_position_step", None)
+        if guard is None:
+            return None
+        pose = self._node._local_pose
+        if pose is not None:
+            try:
+                guard.on_pose(self._stamp_ns(pose), (pose.pose.position.x, pose.pose.position.y))
+            except Exception as error:  # noqa: BLE001  (the mission is told the frame is not followed; its tick goes on)
+                guard.follower.lose(f"the position step guard failed on a pose ({type(error).__name__}: {error})")
+        return guard.state(self._now_ns())
+
     def gps_health(self):
         """The GPS health monitor's rating now (gps_health.Rating), or None with the ekf_source_switching flag off (REC-6)."""
         feed = getattr(self._node, "_gps_health", None)

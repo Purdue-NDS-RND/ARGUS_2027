@@ -488,8 +488,9 @@ class RecoveryFlight:
         now = float(r.now_s)
         guarded = self.plan.position_step_guard and r.step is not None
         frame_moved_m = 0.0
-        if guarded:
+        if self.plan.position_step_guard:
             now -= self.held_s  # the mission's clock: it stood still through every hold for a step
+        if guarded:
             frame_moved_m = self._follow_frame(r.step)
             if self.held_s >= STEP_HOLD_LIMIT_S:
                 r = replace(r, e=None, n=None, up=None, yaw_rad=None)  # a frame that keeps stepping: no position

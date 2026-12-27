@@ -89,11 +89,13 @@ class SteppedWorld(flight_tests.World):
             reading, e=e, n=n, target=target, fix=self.anchor.to_global(e, n) if self.gps else None,
             pickup_en=moved(reading.pickup_en, shift), boundary=None if reading.boundary is None else tuple(moved(corner, shift) for corner in reading.boundary),
         )  # fmt: skip
+        self.reported = reading  # in the frame as it stands, before anything the guard says is put in
         if not self.followed:
             return reading  # the executor has no guard: the mission is told nothing of the frame
+        step = rf.FrameStep(shift, self.state.hold and not self.state.lost, self.state.steps)
         if self.state.lost:
-            return dataclasses.replace(reading, e=None, n=None, up=None, yaw_rad=None)  # (the mission's thin side: a frame not followed is no position)
-        return dataclasses.replace(reading, step=rf.FrameStep(shift, self.state.hold, self.state.steps))
+            return dataclasses.replace(reading, e=None, n=None, up=None, yaw_rad=None, step=step)  # (the mission's thin side: a frame not followed is no position)
+        return dataclasses.replace(reading, step=step)
 
     def apply(self, command, dt=0.05):
         self.path.append((self.t, *self.pos, self.flight.state if self.flight is not None else "", self.state.hold))
