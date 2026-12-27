@@ -171,7 +171,7 @@ def replay(flown: List[Sample], truth: List[Tuple[float, float, float]], faults:
     problems += [f"the step at {step['began_s']:.1f} s has no simulator position to be held against" for step in steps if "settled_s" in step and step.get("apart_m") is None]
     problems += [f"the position really stepped at {t:.1f} s and nothing was followed" for t in missed]
     drifted = None if really_all is None else math.hypot(final.shift[0] - really_all[0], final.shift[1] - really_all[1])
-    if steps and drifted is None:
+    if drifted is None:
         problems.append("no simulator position at the log's ends to hold the shift followed in all against")
     elif drifted is not None and drifted > WITHIN_M:
         problems.append(f"at the log's end the shift followed in all is {drifted:.2f} m from what the position really stepped")

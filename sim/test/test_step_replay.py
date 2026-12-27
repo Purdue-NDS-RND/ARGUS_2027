@@ -100,6 +100,9 @@ def test_a_real_step_nothing_followed_a_shift_that_ends_wide_and_a_step_with_no_
     blind = step_replay.replay(samples, [], faults)
     assert blind["steps"][0]["followed_en"] == [0.0, 10.0] and blind["steps"][0]["apart_m"] is None
     assert any("no simulator position" in problem for problem in blind["problems"])
+    # ...and with no step followed either, a log with nothing to compare against has still shown nothing.
+    still, _truth, faults, _estimator = step_replay.read_flight(flight(tmp_path, "still.BIN", lambda t: 0.0))
+    assert step_replay.replay(still, [], faults)["problems"] == ["no simulator position at the log's ends to hold the shift followed in all against"]
 
 
 def test_a_log_without_the_position_controllers_record_says_so(tmp_path):
