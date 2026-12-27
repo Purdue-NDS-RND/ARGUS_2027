@@ -330,20 +330,86 @@ def with_height_source(sample: FlowSample, height_source: str) -> FlowSample:
                       sample.height_m, sample.patches)  # fmt: skip
 
 
-def mavlink_fields(sample: FlowSample, focal_px: float) -> dict:
-    """The sample as MAVLink's OPTICAL_FLOW carries one (mavros_msgs/OpticalFlow).
+# The sample as MAVLink's OPTICAL_FLOW, for the reader it has: MAVROS's optical_flow plugin, then ArduPilot 4.6.3's
+# MAVLink flow backend (AP_OpticalFlow_MAV). Both were read at their source; test/flow_receiver.py is the two as a model.
+MESSAGE_GAP_S = 0.4  # no message this long: the next is sent without quality. The flight controller's own limit is 0.5 s, on its clock
+MIN_BETWEEN_MESSAGES_S = 0.006  # the flight controller makes a reading every 5 ms: two messages in one are read wrongly, so the second is not sent
+INT16_MAX = 32767
 
-    flow: the raw shift of the picture's content between the two frames, in pixels of the 320-wide picture and in
-    the picture's axes (x right, y towards the tail); flow_comp_m: the velocity over the ground in metres a second,
-    forward and left (the body frame ROS uses), turning taken out; flow_rate: the raw flow as an angle a second.
-    A sample with no quality is sent with zeros and quality 0, so that the receiver knows the sensor is alive and
-    has nothing to say.
 
-    NOT CHECKED against MAVROS's optical_flow plugin or ArduPilot's MAVLink flow backend: which frame the plugin
-    turns these fields from, and how the flight controller scales `flow` (it carries no time between the frames,
-    and that time varies here). The node therefore sends nothing unless `send_optical_flow` is set.
+def flow_rate_body(sample: FlowSample, focal_px: float, body_from_optical=NOSE_UP_MOUNT) -> Tuple[float, float]:
+    """The raw flow as a turning rate about the vehicle's forward and left axes, in radians a second, the vehicle's own turning left in.
+
+    Content that moves down the picture is what a camera turning about the picture's x sees, and content that moves
+    right what one turning backwards about its y sees: the shift over the focal length and the time is a rate about
+    those two axes, which the mount places on the vehicle. It is the gyro's roll and pitch rate when the vehicle only
+    turns, and flying adds the velocity over the height: about forward, minus the velocity to the right; about left,
+    minus the velocity forward. (About the vehicle's right, which is what the flight controller reads once MAVROS
+    has turned the message over: plus the velocity forward. That is ArduPilot's own flow sensor's convention.)
     """
-    if sample.quality == 0:
-        return {"flow": (0.0, 0.0), "flow_comp_m": (0.0, 0.0), "flow_rate": (0.0, 0.0), "quality": 0, "ground_distance": float(sample.height_m) if sample.height_m else -1.0}
-    rate = (sample.shift_px[0] / (focal_px * sample.dt_s), sample.shift_px[1] / (focal_px * sample.dt_s))
-    return {"flow": sample.shift_px, "flow_comp_m": (sample.forward_mps, -sample.right_mps), "flow_rate": rate, "quality": sample.quality, "ground_distance": sample.height_m}
+    about_x = sample.shift_px[1] / (focal_px * sample.dt_s)
+    about_y = -sample.shift_px[0] / (focal_px * sample.dt_s)
+    return body_from_optical[0][0] * about_x + body_from_optical[0][1] * about_y, body_from_optical[1][0] * about_x + body_from_optical[1][1] * about_y
+
+
+class OpticalFlowMessages:
+    """The samples as the OPTICAL_FLOW messages ArduPilot reads, one after the other (the fields of mavros_msgs/OpticalFlow).
+
+    What the reader does, and so what is sent:
+
+      - ArduPilot reads `flow` (MAVLink's int16 flow_x and flow_y) and `quality`, and nothing else of the message.
+        It multiplies the flow by the time since the message before, measured on its own clock as the messages
+        arrive, and takes the result as radians a second about its x (forward) and y (right). So `flow` is the
+        rate of flow_rate_body divided by the time since the last message left (`sent_ns`, the sender's clock at
+        the moment of sending; not the frames' stamps, which say when the pictures were taken).
+      - It takes the vehicle's turning out itself, with its own gyro. So the turning stays in: the raw shift is
+        sent, not the one the velocity was made from.
+      - MAVROS turns the three vectors from the body frame ROS uses (forward, left) to the aircraft's (forward,
+        right), which changes the sign of y, and cuts `flow` to int16. So the fields are given about forward and
+        left, and `flow` is already whole numbers: what rounding leaves is carried into the next message, and
+        the motion is right over several messages where one count is coarse (the reader's time between messages,
+        in radians a second: 0.5 m/s at 10 m and 20 messages a second).
+      - A message with none less than 0.5 s before it cannot be scaled: ArduPilot reads it as no flow and no
+        turning, with the quality it came with, which is "standing still". So the first message, and the first
+        after MESSAGE_GAP_S without one, is sent with quality 0.
+      - Messages that arrive inside one of its readings are averaged, and the mean is multiplied by the time
+        since the reading before. So a message less than MIN_BETWEEN_MESSAGES_S after the last is not sent at
+        all (`fields` gives None); the node sends the newest of the frames it handles together.
+
+    `flow_comp_m` (the velocity, forward and left, the turning taken out) and `flow_rate` (the rate of
+    flow_rate_body) are filled for other readers; ArduPilot 4.6.3 reads neither, nor `ground_distance`.
+    A sample with no quality is sent with zeros and quality 0: the reader knows the sensor is alive, and has the
+    time of a message to scale the next one from.
+
+    NOT SHOWN in a flight or in SITL: the node sends nothing unless `send_optical_flow` is set.
+    """
+
+    def __init__(self, focal_px: float, body_from_optical=NOSE_UP_MOUNT) -> None:
+        if not focal_px > 0:
+            raise ValueError("the focal length must be above zero")
+        self.mount = check_mount(body_from_optical)
+        self.focal_px = float(focal_px)
+        self._last_sent_ns: Optional[int] = None
+        self._carried = [0.0, 0.0]  # radians a second, about forward and left: what the last message's rounding left
+
+    def fields(self, sample: FlowSample, sent_ns: int) -> Optional[dict]:
+        """The message for a sample that leaves at `sent_ns`, or None when it is too soon after the last to be sent."""
+        between_s = None if self._last_sent_ns is None else (int(sent_ns) - self._last_sent_ns) * 1.0e-9
+        if between_s is not None and 0.0 <= between_s < MIN_BETWEEN_MESSAGES_S:
+            return None
+        self._last_sent_ns = int(sent_ns)
+        rate = flow_rate_body(sample, self.focal_px, self.mount) if sample.quality > 0 and sample.dt_s > 0 else (0.0, 0.0)
+        # A clock that stepped back is a first message again; so is anything that is not a number.
+        if sample.quality == 0 or between_s is None or not 0.0 < between_s < MESSAGE_GAP_S or not all(math.isfinite(value) for value in rate):
+            self._carried = [0.0, 0.0]
+            return {"flow": (0.0, 0.0), "flow_comp_m": (0.0, 0.0), "flow_rate": (0.0, 0.0), "quality": 0, "ground_distance": float(sample.height_m) if sample.height_m else -1.0}
+        flow = []
+        for axis in (0, 1):
+            wanted = rate[axis] + self._carried[axis]
+            counts = math.floor(wanted / between_s + 0.5)
+            if abs(counts) > INT16_MAX:
+                counts, self._carried[axis] = int(math.copysign(INT16_MAX, counts)), 0.0
+            else:
+                self._carried[axis] = wanted - counts * between_s
+            flow.append(float(counts))
+        return {"flow": tuple(flow), "flow_comp_m": (sample.forward_mps, -sample.right_mps), "flow_rate": rate, "quality": int(sample.quality), "ground_distance": sample.height_m}
