@@ -119,6 +119,7 @@ run_test "" sim/test/test_ekf_log.py
 run_test "" sim/test/test_recovery_ekf.py
 run_test "" sim/test/test_step_replay.py
 run_test "" sim/test/test_step_guard_flights.py
+run_test "" sim/test/test_safety_marks.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_centring_controller.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_release_gates.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_set_down.py
