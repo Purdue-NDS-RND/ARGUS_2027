@@ -16,6 +16,7 @@ import pytest
 SRC = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(SRC / "drone_target_cv"), str(SRC / "drone_mission_core"), str(SRC / "argus_camera"), str(Path(__file__).resolve().parent)]
 
+import flow_receiver as receiver  # noqa: E402
 import test_contract_node as stand_ins  # noqa: E402
 import test_flow_odometry as pictures  # noqa: E402
 from test_contract_node import image_header, ros  # noqa: E402, F401  (ros is a fixture)
@@ -78,14 +79,26 @@ def rangefinder(stamp_ns, metres, least=0.2, most=12.0):
     return types.SimpleNamespace(header=image_header(stamp_ns // 1_000_000_000, stamp_ns % 1_000_000_000, "rangefinder"), range=metres, min_range=least, max_range=most)
 
 
+def clocked(node):
+    """The node's clock in the test's hands: get_clock().now().nanoseconds is `now["ns"]`."""
+    now = {"ns": 0}
+    node.get_clock = lambda: types.SimpleNamespace(now=lambda: types.SimpleNamespace(nanoseconds=now["ns"]))
+    return now
+
+
+HANDLED_AFTER_NS = 2_000_000  # a frame reaches the node this long after its stamp
+
+
 def fly(node, frames, height_m=10.0, world_from_body=np.eye(3), ranges=True):
     """Feed the node poses, rangefinder readings and frames in the order a flight gives them."""
+    now = clocked(node)
     for index, picture in enumerate(frames):
         stamp_ns = T0 + index * FRAME_NS
         for offset_ms in (-40, -20, 0, 20):
             node.subscriptions[POSE_TOPIC](pose(stamp_ns + offset_ms * 1_000_000, height_m, world_from_body))
         if ranges:
             node.subscriptions[RANGE_TOPIC](rangefinder(stamp_ns - 10_000_000, height_m))
+        now["ns"] = stamp_ns + HANDLED_AFTER_NS
         node.subscriptions[IMAGE_TOPIC](mono(picture, stamp_ns))
 
 
@@ -137,7 +150,10 @@ def test_flag_on_a_flight_forward_goes_out_as_velocity_status_and_optical_flow_s
     assert held_back.declared["send_optical_flow"] is False
     assert status["quality"] > 100 and status["why"] == "" and status["height_m"] == pytest.approx(10.0) and status["dt_s"] == pytest.approx(0.2) and status["patches"] == 0
     sent = node.publishers[SEND].sent[-1]
-    assert sent.quality == status["quality"] and sent.ground_distance == pytest.approx(10.0) and sent.flow.y == pytest.approx(4 * per_frame, abs=0.35)
+    # 2 m/s forward at 10 m is 0.2 rad/s about the vehicle's right, so -0.2 about its left (MAVROS turns it back): 4 counts at 20 messages a second.
+    assert sent.quality == status["quality"] and sent.ground_distance == pytest.approx(10.0) and sent.flow.y == pytest.approx(-4.0, abs=1.0) and sent.flow.x == pytest.approx(0.0, abs=1.0)
+    assert sent.flow.y == int(sent.flow.y) and sent.flow_rate.y == pytest.approx(-0.2, abs=0.01) and sent.flow_rate.x == pytest.approx(0.0, abs=0.01)
+    assert [message.quality > 0 for message in node.publishers[SEND].sent] == [False, True, True, True]  # the first has no message before it
     assert sent.flow_comp_m.x == pytest.approx(2.0, abs=0.1) and sent.header.frame_id == "flow_camera_optical"
     assert sent.flow_comp_m.y == pytest.approx(velocity[-1].twist.linear.y, abs=1e-6)  # forward and left, the same as the twist
     assert node.counts == {"frames": 8, "samples": 4, "with quality": 4}
@@ -285,3 +301,133 @@ def test_the_velocity_is_placed_on_the_vehicle_by_the_mounts_own_rotation_and_a_
     monkeypatch.setattr(frame_projection, "load_camera", mounted(((0.0, 0.0, 1.0), (-1.0, 0.0, 0.0), (0.0, -1.0, 0.0))))
     forward_looking = node_with(ros, **{"features.flow_odometry": True})
     assert forward_looking.subscriptions == {} and "the flow camera must look straight down" in forward_looking.logger.error.call_args[0][0]
+
+
+def tilted(roll_rad, pitch_rad):
+    """world_from_body for a vehicle heading east, rolled (right side down) and pitched (nose up)."""
+    roll = np.array([[1.0, 0.0, 0.0], [0.0, math.cos(roll_rad), -math.sin(roll_rad)], [0.0, math.sin(roll_rad), math.cos(roll_rad)]])
+    nose_up = np.array([[math.cos(pitch_rad), 0.0, -math.sin(pitch_rad)], [0.0, 1.0, 0.0], [math.sin(pitch_rad), 0.0, math.cos(pitch_rad)]])
+    return nose_up @ roll
+
+
+def flown_to_the_flight_controller(node, picture_at, frames, hz, height_m, attitude_at=lambda time_s: (0.0, 0.0)):
+    """Frames at `hz` through the node, a pose at each frame's moment: (the moment on the node's clock it left, the message) for all it gave MAVROS."""
+    now, sent, seen = clocked(node), [], 0
+    for index in range(frames):
+        stamp_ns = T0 + round(index * 1.0e9 / hz)
+        for back_ns in (round(0.5e9 / hz), 0):
+            node.subscriptions[POSE_TOPIC](pose(stamp_ns - back_ns, height_m, tilted(*attitude_at((stamp_ns - back_ns - T0) * 1.0e-9))))
+        node.subscriptions[RANGE_TOPIC](rangefinder(stamp_ns - 1_000_000, height_m))
+        now["ns"] = stamp_ns + HANDLED_AFTER_NS
+        node.subscriptions[IMAGE_TOPIC](mono(picture_at(index), stamp_ns))
+        out = node.publishers[SEND].sent
+        sent += [(now["ns"], message) for message in out[seen:]]
+        seen = len(out)
+    return sent
+
+
+def read_as_measured(node, sent, readings, height_m, hz):
+    """What the flight controller read of each message, beside the velocity the node measured from the same frame: [(read, measured)], forward and right.
+
+    The first message has no time before it and is not read. The node's own velocity is its twist (forward and left).
+    """
+    twists = node.publishers[VELOCITY].sent
+    assert len(sent) > 6 and len(readings) == len(sent) == len(twists) and all(reading.messages == 1 for reading in readings)
+    return [(reading.velocity(height_m), (twist.twist.linear.x, -twist.twist.linear.y)) for reading, twist in list(zip(readings, twists))[1:]]
+
+
+@pytest.mark.parametrize("hz", (20, 120))
+@pytest.mark.parametrize("height_m", (3.0, 5.0, 10.0))
+@pytest.mark.parametrize("forward, right", ((1.0, 0.0), (0.0, 1.0)))
+def test_flying_at_one_metre_a_second_the_flight_controller_reads_what_the_node_measured_within_one_count(ros, hz, height_m, forward, right):
+    """The whole way: pictures, the node, the message, MAVROS's turn and cut to int16, ArduPilot's backend on its own clock (flow_receiver.py)."""
+    node = node_with(ros, **{"features.flow_odometry": True, "send_optical_flow": True})
+    field = pictures.ground()
+    per_frame = pictures.FOCAL / height_m / hz  # pixels a frame at 1 m/s
+    sent = flown_to_the_flight_controller(node, lambda index: pictures.view(field, dx=-right * per_frame * index, dy=forward * per_frame * index), 16 if hz == 20 else 40, hz, height_m)
+    readings = receiver.received(sent)
+    pairs = read_as_measured(node, sent, readings, height_m, hz)
+    one_count = receiver.one_count_mps(height_m, 1.0 / hz)
+    for read, measured in pairs:
+        assert abs(read[0] - measured[0]) <= one_count and abs(read[1] - measured[1]) <= one_count, (read, measured, one_count)
+    # Rounding to whole counts loses nothing over the flight: what it leaves is carried.
+    for axis in (0, 1):
+        assert pictures.mean([read[axis] for read, _ in pairs]) == pytest.approx(pictures.mean([measured[axis] for _, measured in pairs]), abs=one_count / len(pairs))
+    # Against the flight itself. At 20 frames a second every sample is within 0.1 m/s. At 120 the picture moves a fifth to two thirds of
+    # a pixel between frames, single samples scatter, and the node's own measurement of these 8-bit pictures is 12 to 23% short over the
+    # flight: the measurement's, not the message's, so only the flight's mean is held, and loosely.
+    flown = (forward, right)
+    for axis in (0, 1):
+        assert pictures.mean([measured[axis] for _, measured in pairs]) == pytest.approx(flown[axis], abs=0.1 if hz == 20 else 0.3)
+    assert hz != 20 or all(measured[axis] == pytest.approx(flown[axis], abs=0.1) for _, measured in pairs for axis in (0, 1))
+    assert not readings[0].taken and all(reading.taken for reading in readings[1:])
+
+
+@pytest.mark.parametrize("hz, rate", ((20, 0.1), (120, 0.3)))
+@pytest.mark.parametrize("axis", ("roll", "pitch"))
+def test_a_hover_that_rolls_or_pitches_is_read_by_the_flight_controller_as_no_velocity(ros, hz, rate, axis):
+    """The node takes the turning out of its own velocity with the pose; the message keeps it in, and the flight controller's gyro takes it out."""
+    node = node_with(ros, **{"features.flow_odometry": True, "send_optical_flow": True})
+    field, height_m = pictures.ground(), 5.0
+    rolls, pitches = (rate, 0.0) if axis == "roll" else (0.0, rate)
+    # The right side going down swings the picture's content right; the nose going up swings it towards the tail.
+    picture_at = lambda index: pictures.view(field, dx=pictures.FOCAL * rolls * index / hz, dy=pictures.FOCAL * pitches * index / hz)  # noqa: E731
+    sent = flown_to_the_flight_controller(node, picture_at, 14 if hz == 20 else 40, hz, height_m, attitude_at=lambda time_s: (rolls * time_s, pitches * time_s))
+    readings = receiver.received(sent, gyro=lambda time_s: (rolls, pitches))
+    one_count = receiver.one_count_mps(height_m, 1.0 / hz)
+    for read, measured in read_as_measured(node, sent, readings, height_m, hz):
+        assert abs(read[0] - measured[0]) <= one_count and abs(read[1] - measured[1]) <= one_count, (read, measured, one_count)
+        assert abs(measured[0]) < 0.25 and abs(measured[1]) < 0.25  # the node's own: under 0.03 m/s at 20 frames a second, to 0.2 at 120
+    for reading in readings[1:]:
+        assert reading.taken and reading.flow_rate[0] == pytest.approx(rolls, abs=1.0 / hz + 0.04) and reading.flow_rate[1] == pytest.approx(pitches, abs=1.0 / hz + 0.04)  # the turning is in the message
+
+
+def test_frames_handled_together_send_one_message_the_newest_scaled_by_the_time_since_the_last_left(ros):
+    """Frames wait for the pose of their moment. At 120 frames and 30 poses a second, four are handled at once: one message leaves, not four."""
+    node = node_with(ros, **{"features.flow_odometry": True, "send_optical_flow": True})
+    now, field, height_m, sent = clocked(node), pictures.ground(), 5.0, []
+    per_frame = pictures.FOCAL / height_m / 120  # 1 m/s forward
+    node.subscriptions[POSE_TOPIC](pose(T0 - 10_000_000, height_m))
+    for index in range(48):
+        stamp_ns = T0 + round(index * 1.0e9 / 120)
+        now["ns"] = stamp_ns + HANDLED_AFTER_NS
+        node.subscriptions[IMAGE_TOPIC](mono(pictures.view(field, dy=per_frame * index), stamp_ns))
+        if index % 4 == 3:  # the pose that covers the last four frames
+            before = len(node.publishers[SEND].sent)
+            node.subscriptions[RANGE_TOPIC](rangefinder(stamp_ns, height_m))
+            node.subscriptions[POSE_TOPIC](pose(stamp_ns + 1_000_000, height_m))
+            new = node.publishers[SEND].sent[before:]
+            assert len(new) == (0 if index == 3 else 1), index  # the first four frames make no sample yet
+            sent += [(now["ns"], message) for message in new]
+            if new:
+                assert new[0].header.stamp.sec * 1_000_000_000 + new[0].header.stamp.nanosec == stamp_ns  # the newest of the four
+    assert len(sent) == 11 and len(node.publishers[STATUS].sent) == 44  # every sample has its status still
+    read = [reading.velocity(height_m)[0] for reading in receiver.received(sent)[1:]]
+    measured = {status["stamp_ns"]: status["forward_mps"] for status in (json.loads(message.data) for message in node.publishers[STATUS].sent)}
+    measured = [measured[message.header.stamp.sec * 1_000_000_000 + message.header.stamp.nanosec] for _, message in sent[1:]]  # the node's own, of the frames sent
+    one_count = receiver.one_count_mps(height_m, 1.0 / 30)  # 0.17 m/s: the messages are 1/30 s apart now
+    assert len(read) == 10 and all(abs(value - own) <= one_count for value, own in zip(read, measured)), (read, measured)
+    assert pictures.mean(read) == pytest.approx(pictures.mean(measured), abs=one_count / 10) and pictures.mean(read) == pytest.approx(1.0, abs=0.3)
+
+
+def test_a_message_is_scaled_by_the_moment_it_leaves_not_by_its_frames_stamp(ros):
+    """Frames 50 ms apart whose poses come 2 and 27 ms late by turns leave 75 and 25 ms apart, and that is the time the flight controller multiplies by."""
+    node = node_with(ros, **{"features.flow_odometry": True, "send_optical_flow": True})
+    now, field, height_m, sent = clocked(node), pictures.ground(), 3.0, []
+    per_frame = pictures.FOCAL / height_m / 20  # 1 m/s forward
+    node.subscriptions[POSE_TOPIC](pose(T0 - 10_000_000, height_m))
+    for index in range(16):
+        stamp_ns = T0 + index * FRAME_NS
+        node.subscriptions[RANGE_TOPIC](rangefinder(stamp_ns - 1_000_000, height_m))
+        now["ns"] = stamp_ns + 1_000_000
+        node.subscriptions[IMAGE_TOPIC](mono(pictures.view(field, dy=per_frame * index), stamp_ns))
+        before = len(node.publishers[SEND].sent)
+        now["ns"] = stamp_ns + (27_000_000 if index % 2 else 2_000_000)
+        node.subscriptions[POSE_TOPIC](pose(stamp_ns + 500_000, height_m))  # the pose that covers the frame: it is handled now
+        sent += [(now["ns"], message) for message in node.publishers[SEND].sent[before:]]
+    assert [(later[0] - earlier[0]) // 1_000_000 for earlier, later in zip(sent, sent[1:])] == [75, 25] * 5 + [75]
+    readings = receiver.received(sent)
+    assert len(readings) == len(sent) == 12 and all(reading.taken for reading in readings[1:])
+    read = [reading.velocity(height_m)[0] for reading in readings[1:]]
+    # One count is 0.225 m/s after 75 ms and 0.075 after 25. Scaled by the stamps' 50 ms, the readings would be 1.5 and 0.5 m/s by turns.
+    assert all(abs(value - 1.0) <= receiver.one_count_mps(height_m, 0.075) for value in read) and pictures.mean(read) == pytest.approx(1.0, abs=0.1), read

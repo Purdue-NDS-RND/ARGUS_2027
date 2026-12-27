@@ -31,12 +31,20 @@ What goes out, each stamped with the frame's stamp:
   /argus/flow/status          std_msgs/String, JSON: quality, why not, the
                               shift, the height, the patches. Every sample.
   /mavros/optical_flow/raw/send   mavros_msgs/OpticalFlow (MAVLink's
-                              OPTICAL_FLOW), every sample, quality 0
-                              included, only when `send_optical_flow` is
-                              true. It is false unless a params file says
-                              otherwise: how MAVROS's plugin and the flight
-                              controller read the message's pixel fields has
-                              not been checked against either (REC-5's notes).
+                              OPTICAL_FLOW), only when `send_optical_flow`
+                              is true. It is false unless a params file says
+                              otherwise: the message is made for MAVROS's
+                              plugin and ArduPilot 4.6.3's MAVLink flow
+                              backend as their sources read (the rule and
+                              its reasons are flow_odometry's
+                              OpticalFlowMessages), and no flight
+                              controller, real or simulated, has been shown
+                              to take it. The flight controller scales a
+                              message by the time since the one before
+                              arrived, so one message leaves each time the
+                              node handles frames, however many it handles
+                              together: the newest sample's, quality 0
+                              included, scaled by the node's clock.
 
 Images are taken with a queue of one. A frame that is not the calibrated
 mode's shape is not used.
@@ -93,7 +101,7 @@ class FlowOdometryNode(Node):
         self.declare_parameter("airframe", "")
         self.declare_parameter("pose_topic", "/mavros/local_position/pose")
         self.declare_parameter("range_topic", "/mavros/rangefinder/rangefinder")
-        self.declare_parameter("send_optical_flow", False)  # off until the message's units and axes are checked against MAVROS's plugin and the flight controller (REC-5's notes)
+        self.declare_parameter("send_optical_flow", False)  # off until a flight controller has been shown to take the message (REC-5's notes)
         self.declare_parameter("corners_below_m", 3.0)
         self.declare_parameter("frames_apart", 4)  # the spec's: up to this many frames between the two pictures; fewer when the picture moves too far
         self._enabled = bool(self.get_parameter("features.flow_odometry").get_parameter_value().bool_value)
@@ -101,6 +109,7 @@ class FlowOdometryNode(Node):
         self.whys: dict = {}
         self._last_report_ns: Optional[int] = None
         self._waiting: list = []  # frames held for the pose history to reach them: (stamp, picture, header)
+        self._unsent: Optional[tuple] = None  # the newest sample not yet given to the flight controller: (sample, header)
         self._outputs: dict = {}
         if not self._enabled:
             self.get_logger().info("Flow odometry off (features.flow_odometry): nothing subscribed, nothing published")
@@ -142,6 +151,7 @@ class FlowOdometryNode(Node):
         self._poses = PoseBuffer()
         self._heights = HeightEstimator(self._poses.pose_at)
         self._send = bool(self.get_parameter("send_optical_flow").get_parameter_value().bool_value)
+        self._messages = flow_odometry.OpticalFlowMessages(self._focal_px, body_from_optical=mount.rotation_body_from_optical)
         self._corners_below_m = float(self.get_parameter("corners_below_m").get_parameter_value().double_value)
         newest_only = QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST, reliability=ReliabilityPolicy.BEST_EFFORT)
         image_topic = str(self.get_parameter("image_topic").get_parameter_value().string_value)
@@ -204,9 +214,30 @@ class FlowOdometryNode(Node):
             reached = newest_pose is not None and newest_pose >= stamp_ns
             waited_out = newest_frame - stamp_ns > int(FRAME_WAIT_S * S) or len(self._waiting) > MAX_WAITING
             if not reached and not waited_out:
-                return
+                break
             self._waiting.pop(0)
             self._process_frame(stamp_ns, picture, header)
+        self._send_newest()
+
+    def _send_newest(self) -> None:
+        """Give the flight controller the newest sample not yet sent: one message for the frames handled together, scaled by the time since the last left."""
+        if self._unsent is None:
+            return
+        (sample, header), self._unsent = self._unsent, None
+        try:
+            fields = self._messages.fields(sample, self.get_clock().now().nanoseconds)
+            if fields is None:  # too soon after the last message: the flight controller would read the two as one
+                return
+            flow = self._OpticalFlow()
+            flow.header.stamp, flow.header.frame_id = header.stamp, header.frame_id
+            flow.flow.x, flow.flow.y = float(fields["flow"][0]), float(fields["flow"][1])  # whole counts, about forward and left
+            flow.flow_comp_m.x, flow.flow_comp_m.y = float(fields["flow_comp_m"][0]), float(fields["flow_comp_m"][1])  # forward and left, as the twist
+            flow.flow_rate.x, flow.flow_rate.y = float(fields["flow_rate"][0]), float(fields["flow_rate"][1])
+            flow.quality, flow.ground_distance = int(fields["quality"]), float(fields["ground_distance"])
+            self._outputs[OPTICAL_FLOW_TOPIC].publish(flow)
+        except Exception as error:  # noqa: BLE001  (as for a frame: said, and the next one is taken)
+            self.whys["a message could not be sent"] = self.whys.get("a message could not be sent", 0) + 1
+            self.get_logger().error(f"Flow odometry: a sample could not be sent to the flight controller ({error})", throttle_duration_sec=5.0)
 
     def _process_frame(self, stamp_ns: int, picture: Any, header: Any) -> None:
         # One bad frame must not end the node: what fails is said, and the next frame is taken.
@@ -232,14 +263,7 @@ class FlowOdometryNode(Node):
                                   "sent": bool(self._send)})  # fmt: skip  ("sent": this sample goes to the flight controller as OPTICAL_FLOW, below)
         self._outputs[STATUS_TOPIC].publish(status)
         if self._send:
-            fields = self._flow.mavlink_fields(sample, self._focal_px)
-            flow = self._OpticalFlow()
-            flow.header.stamp, flow.header.frame_id = header.stamp, header.frame_id
-            flow.flow.x, flow.flow.y = float(fields["flow"][0]), float(fields["flow"][1])
-            flow.flow_comp_m.x, flow.flow_comp_m.y = float(fields["flow_comp_m"][0]), float(fields["flow_comp_m"][1])  # forward and left, as the twist below
-            flow.flow_rate.x, flow.flow_rate.y = float(fields["flow_rate"][0]), float(fields["flow_rate"][1])
-            flow.quality, flow.ground_distance = int(fields["quality"]), float(fields["ground_distance"])
-            self._outputs[OPTICAL_FLOW_TOPIC].publish(flow)
+            self._unsent = (sample, header)  # sent by _send_newest once the frames handled together are done
         if sample.quality == 0:
             self.whys[sample.why] = self.whys.get(sample.why, 0) + 1
             return
