@@ -23,6 +23,13 @@ between two consecutive poses that the reported velocity does not explain.
 ArduPilot reports no reset message that MAVROS passes on, so the step itself
 is the report. Every track is moved by the same step.
 
+With the mission flag `position_step_guard` on, the executor's position step
+guard (position_step.py) is what finds the steps, for the mission and for
+these tracks alike: the feed does not look for resets itself, and moves its
+tracks by each shift the guard follows (`follow_steps`). The pair rule above
+keeps most of a step that slides back, since no pair of the slide is 0.5 m
+apart; the guard follows every pair of a step once it has begun.
+
 `attach_target_estimator` is the thin ROS side: the subscriptions (one per
 detector, on the contract's topics), a 10 Hz timer that publishes the tracks
 as `vision_msgs/Detection3DArray` on /estimator/targets, and nothing else.
@@ -56,6 +63,7 @@ PENDING_LIMIT = 64  # frames waiting for their pose; two seconds' worth at 30 Hz
 RESET_MIN_STEP_M = 0.5  # a smaller step is left to the filter's gate
 RESET_MAX_PAIR_GAP_S = 0.12  # two poses further apart than this are not compared (as the pose history's gap)
 RESET_MEMORY = 8  # recent resets remembered, for frames taken before one and handled after it
+STEP_MEMORY = 128  # the same with the position step guard on, which gives a slide pair by pair: the pairs of MAX_FRAME_AGE_S, and to spare
 FORECAST_MAX_AHEAD_S = 0.2  # how far past the newest pose the vehicle's position is forecast
 # The estimator shares the executor's one thread with the 20 Hz tick, so the work of one step is bounded.
 # A detector that is not a box detector says how well it places a centre, in pixels (one standard deviation),
@@ -137,6 +145,7 @@ class EstimatorFeed:
         self._waiting: Deque[DetectionSet] = deque()
         self._resets: Deque[Tuple[int, int, Tuple[float, float]]] = deque(maxlen=RESET_MEMORY)  # (pose before, pose after, step)
         self._reset_detector = PositionResetDetector()
+        self._steps_followed = False  # True: the position step guard gives the shifts (follow_steps), and add_pose looks for none
         self.counters: Dict[str, int] = {"frames": 0, "measurements": 0, "position resets": 0}
         self.last_fault: Optional[str] = None  # why the last frame that failed did
         self.on_report: Optional[Any] = None  # called with (FrameReport, stamp_ns) for every frame handled: the replay's hook (SIM-09)
@@ -183,8 +192,30 @@ class EstimatorFeed:
         self._waiting.append(detection_set)
         return True
 
+    def follow_steps(self, guard: Any) -> None:
+        """Take the position's steps from the position step guard from now on, in place of the feed's own pair rule."""
+        self._steps_followed = True
+        self._resets = deque(self._resets, maxlen=STEP_MEMORY)
+        guard.listen(self.shift_tracks)
+
+    def shift_tracks(self, before_ns: Optional[int], after_ns: int, step: Sequence[float]) -> None:
+        """The local frame moved by `step` (east, north) between two poses: every track moves with it."""
+        step = (float(step[0]), float(step[1]))
+        self.estimator.shift_all(*step)
+        self._resets.append((int(after_ns) - 1 if before_ns is None else int(before_ns), int(after_ns), step))
+        self._count("position shifts followed")
+
+    def steps_lost(self) -> None:
+        """The position step guard has given the frame up: from here the feed looks for resets itself again, by its own pair rule."""
+        if self._steps_followed:
+            self._steps_followed = False
+            self._reset_detector = PositionResetDetector()
+            self._count("position step guard lost: back to the pair rule")
+
     def add_pose(self, stamp_ns: int, position: Sequence[float]) -> None:
         """Every pose from the flight controller, in order, to catch a position reset."""
+        if self._steps_followed:
+            return  # the guard has every pose, and says what the frame did
         stamp_ns = int(stamp_ns)
         previous_ns = self._reset_detector.last_stamp_ns
         velocity = None
@@ -223,7 +254,7 @@ class EstimatorFeed:
         if self._last_now_ns is not None and self._last_now_ns - now_ns > int(CLOCK_STEP_BACK_S * 1.0e9):
             # Everything held is on the old clock.
             self._waiting.clear()
-            self._resets.clear()
+            self._resets.clear()  # (the deque itself is kept: its length is the guard's when the guard gives the shifts)
             self._reset_detector = PositionResetDetector()
             self.estimator.clock_stepped_back(now_ns)
             self._count("clock steps back")
@@ -388,8 +419,12 @@ class _WeighedSet(DetectionSet):
     pixel_sigma_px: Optional[float] = None
 
 
-def attach_target_estimator(node: Any, specs: Iterable[Any], pose_buffer: Any, ground_height: Any) -> Optional[EstimatorFeed]:
-    """An EstimatorFeed running inside `node`, or None when the flag is off."""
+def attach_target_estimator(node: Any, specs: Iterable[Any], pose_buffer: Any, ground_height: Any, step_guard: Any = None) -> Optional[EstimatorFeed]:
+    """An EstimatorFeed running inside `node`, or None when the flag is off.
+
+    `step_guard` is the executor's position step guard, when the flag position_step_guard is on: the tracks then
+    move by the shifts it follows, and the feed's own pair rule is used only once the guard has given the frame up.
+    """
     specs = list(specs)
     if not any(get_feature_flag(spec.features, ESTIMATOR_FLAG) for spec in specs):
         return None
@@ -462,6 +497,8 @@ def attach_target_estimator(node: Any, specs: Iterable[Any], pose_buffer: Any, g
             logger.error(f"Estimator: a frame could not be handled and was dropped ({feed.last_fault})", throttle_duration_sec=5.0)
 
     def take_pose(message: Any) -> None:
+        if step_guard is not None and step_guard.state(now_ns()).lost:
+            feed.steps_lost()  # (whatever flies after a mission that lost the frame still has a rule for a reset: today's)
         position = message.pose.position
         feed.add_pose(_stamp_ns(message.header.stamp), (position.x, position.y, position.z))
 
@@ -489,6 +526,8 @@ def attach_target_estimator(node: Any, specs: Iterable[Any], pose_buffer: Any, g
         node.create_subscription(
             PointStamped, LEGACY_IMAGE_SIZE_TOPIC, lambda message: guarded("handling an image size", lambda: take_legacy_size(message)), 10
         )
+    if step_guard is not None:
+        feed.follow_steps(step_guard)
     # After the pose history's own subscription, so the history already holds the pose this callback is given.
     node.create_subscription(PoseStamped, POSE_TOPIC, on_pose, qos_profile_sensor_data)
     publisher = node.create_publisher(vision_messages.Detection3DArray, TARGETS_TOPIC, 10)
@@ -504,5 +543,6 @@ def attach_target_estimator(node: Any, specs: Iterable[Any], pose_buffer: Any, g
     node.create_timer(1.0 / PUBLISH_RATE_HZ, on_timer)
     logger.info(
         f"Target estimator on ({ESTIMATOR_FLAG}): camera {camera.name}, detectors {', '.join(detectors) or 'none'}, tracks on {TARGETS_TOPIC}"
+        + ("" if step_guard is None else "; a position step moves the tracks by what the position step guard follows")
     )
     return feed

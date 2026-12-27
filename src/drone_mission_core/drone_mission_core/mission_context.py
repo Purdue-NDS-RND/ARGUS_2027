@@ -439,6 +439,24 @@ class MissionContext:
             future.add_done_callback(done_callback)
         return future
 
+    def position_step(self):
+        """What the position step guard says of the local frame now (position_step.StepState), or None with the position_step_guard flag off.
+
+        The newest pose is given to the guard first, so the answer covers the pose `local_pose` returns on this tick
+        even when the guard's own subscription has not had it yet (the guard counts a pose once).
+        """
+        guard = getattr(self._node, "_position_step", None)
+        if guard is None:
+            return None
+        pose = self._node._local_pose
+        stamp_ns = None if pose is None else self._stamp_ns(pose)
+        if stamp_ns is not None:  # (a pose with no stamp is no pose to the mission either)
+            try:
+                guard.on_pose(stamp_ns, (pose.pose.position.x, pose.pose.position.y))
+            except Exception as error:  # noqa: BLE001  (the mission is told the frame is not followed; its tick goes on)
+                guard.follower.lose(f"the position step guard failed on a pose ({type(error).__name__}: {error})")
+        return guard.state(self._now_ns())
+
     def gps_health(self):
         """The GPS health monitor's rating now (gps_health.Rating), or None with the ekf_source_switching flag off (REC-6)."""
         feed = getattr(self._node, "_gps_health", None)
@@ -683,6 +701,30 @@ class MissionContext:
         )
         msg.thrust = 0.5 + 0.5 * normalized_climb
 
+        self._managed_local_setpoint = None
+        self._node._managed_global_setpoint = None
+        self._node._managed_local_velocity_setpoint = None
+        self._node._managed_attitude_setpoint = msg
+
+    def set_attitude_lean_setpoint(self, east_mps2: float, north_mps2: float, yaw_deg: float = 90.0) -> None:
+        """An attitude that leans for a horizontal acceleration (east, north, m/s/s) and does not climb, heading `yaw_deg`.
+
+        ArduCopter's Guided mode runs no horizontal position control on an attitude target, and takes a thrust of
+        0.5 for no climb. The recovery mission's hold through a step of the local frame uses it while the frame
+        is moving (flag position_step_guard; recovery_flight._hold_for_step).
+        """
+        from .position_step import lean_quaternion  # (the standard library only; loaded with the flag on)
+
+        x, y, z, w = lean_quaternion(float(east_mps2), float(north_mps2), math.radians(yaw_deg))
+        msg = AttitudeTarget()
+        msg.header.frame_id = "map"
+        msg.type_mask = (
+            AttitudeTarget.IGNORE_ROLL_RATE
+            | AttitudeTarget.IGNORE_PITCH_RATE
+            | AttitudeTarget.IGNORE_YAW_RATE
+        )
+        msg.orientation.x, msg.orientation.y, msg.orientation.z, msg.orientation.w = x, y, z, w
+        msg.thrust = 0.5
         self._managed_local_setpoint = None
         self._node._managed_global_setpoint = None
         self._node._managed_local_velocity_setpoint = None

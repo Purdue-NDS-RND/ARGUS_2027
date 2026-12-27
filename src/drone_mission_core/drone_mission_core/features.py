@@ -58,6 +58,8 @@ FLAG_REQUIRES: Dict[str, Tuple[str, ...]] = {
     # The GPS health monitor and the source-set switch (REC-6) are the recovery mission's.
     "ekf_source_switching": ("package_recovery",),
     "recovery_gps_untrusted": ("package_recovery",),
+    # The position step guard moves what the recovery mission holds in the local frame when the frame itself steps.
+    "position_step_guard": ("package_recovery",),
     "marker_homing": ("package_recovery",),
     "keyframe_homing": ("package_recovery",),
     # The height estimator (CEN-03) corrects each rangefinder reading with the
