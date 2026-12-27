@@ -706,6 +706,30 @@ class MissionContext:
         self._node._managed_local_velocity_setpoint = None
         self._node._managed_attitude_setpoint = msg
 
+    def set_attitude_lean_setpoint(self, east_mps2: float, north_mps2: float, yaw_deg: float = 90.0) -> None:
+        """An attitude that leans for a horizontal acceleration (east, north, m/s/s) and does not climb, heading `yaw_deg`.
+
+        ArduCopter's Guided mode runs no horizontal position control on an attitude target, and takes a thrust of
+        0.5 for no climb. The recovery mission's hold through a step of the local frame uses it while the frame
+        is moving (flag position_step_guard; recovery_flight._hold_for_step).
+        """
+        from .position_step import lean_quaternion  # (the standard library only; loaded with the flag on)
+
+        x, y, z, w = lean_quaternion(float(east_mps2), float(north_mps2), math.radians(yaw_deg))
+        msg = AttitudeTarget()
+        msg.header.frame_id = "map"
+        msg.type_mask = (
+            AttitudeTarget.IGNORE_ROLL_RATE
+            | AttitudeTarget.IGNORE_PITCH_RATE
+            | AttitudeTarget.IGNORE_YAW_RATE
+        )
+        msg.orientation.x, msg.orientation.y, msg.orientation.z, msg.orientation.w = x, y, z, w
+        msg.thrust = 0.5
+        self._managed_local_setpoint = None
+        self._node._managed_global_setpoint = None
+        self._node._managed_local_velocity_setpoint = None
+        self._node._managed_attitude_setpoint = msg
+
     def clear_attitude_setpoint(self) -> None:
         self._node._managed_attitude_setpoint = None
 

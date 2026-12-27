@@ -316,6 +316,20 @@ def test_the_guard_feeds_the_follower_from_the_pose_history_and_tells_its_listen
     assert guard.state(8 * S).lost and "listener" in guard.state(8 * S).lost
 
 
+def test_a_lean_is_read_from_an_attitude_and_made_into_one_the_same_way():
+    for east, north, yaw in ((0.0, 0.0, 0.3), (1.5, -2.0, math.pi / 2.0), (-3.0, 0.5, -2.0), (0.2, 3.5, 3.1), (2.0, 2.0, math.pi)):
+        x, y, z, w = ps.lean_quaternion(east, north, yaw)
+        assert x * x + y * y + z * z + w * w == pytest.approx(1.0)
+        assert ps.lean_of((x, y, z, w)) == pytest.approx((east, north), abs=1.0e-9)
+        heading = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))  # as the mission reads a pose's heading
+        assert math.cos(heading - yaw) == pytest.approx(1.0, abs=0.02)
+    assert ps.lean_of((0.0, 0.0, 0.0, 1.0)) == (0.0, 0.0)
+    # Pitched 10 degrees nose down, heading east (a rotation about the body's left axis, north): it accelerates east.
+    east, north = ps.lean_of((0.0, math.sin(math.radians(5.0)), 0.0, math.cos(math.radians(5.0))))
+    assert east == pytest.approx(9.80665 * math.tan(math.radians(10.0))) and north == pytest.approx(0.0, abs=1.0e-9)
+    assert ps.lean_of((1.0, 0.0, 0.0, 0.0)) is None and ps.lean_of((0.0, 0.0, 0.0, 0.0)) is None and ps.lean_of("level") is None
+
+
 def test_the_flag_is_the_recovery_missions_own():
     assert ps.FLAG == "position_step_guard" and FLAG_REQUIRES[ps.FLAG] == ("package_recovery",)
     assert ps.START_M == 0.5 and ps.MAX_NET_SHIFT_M == 25.0 and ps.HOLD_AFTER_S == 1.0

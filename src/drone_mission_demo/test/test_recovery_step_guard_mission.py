@@ -34,7 +34,7 @@ class SteppedContext(mission_tests.Context):
 
     def __init__(self, world):
         super().__init__(world)
-        self.velocity_sets, self.asked = [], 0
+        self.lean_sets, self.asked = [], 0
         self.reported = None
 
     def begin_tick(self):
@@ -69,10 +69,13 @@ class SteppedContext(mission_tests.Context):
         self.asked += 1
         return self.world.state if self.guard_on else None
 
-    def set_local_velocity_setpoint(self, east_mps, north_mps, up_mps=0.0, yaw_deg=90.0):
-        assert (east_mps, north_mps, up_mps) == (0.0, 0.0, 0.0)
-        self.velocity_sets.append(round(self.world.t, 2))
-        self.command = recovery_flight.Command(frame=recovery_flight.LOCAL, zero_velocity=True)
+    def vehicle_velocity(self):
+        return (0.0, 0.0, 0.0)  # (the test world's vehicle is where it is told at once: still whenever it holds)
+
+    def set_attitude_lean_setpoint(self, east_mps2, north_mps2, yaw_deg=90.0):
+        assert (round(east_mps2, 6), round(north_mps2, 6)) == (0.0, 0.0)  # level before the step, and still: the hold's lean is level
+        self.lean_sets.append(round(self.world.t, 2))
+        self.command = recovery_flight.Command(frame=recovery_flight.LOCAL, lean=(east_mps2, north_mps2))
 
     def tick(self, mission_):
         self.begin_tick()
@@ -109,9 +112,9 @@ def test_with_the_flag_on_a_step_is_held_through_and_the_bucket_comes_down_at_th
     assert math.hypot(*world.bucket) < 0.4 and not world.attached  # over the ground: at the takeoff point
     assert world.moved_after_the_step(1.5) <= 0.3
     assert context.asked >= len(world.path) - 2 * len(context.gripper_calls)  # the guard is asked every tick (the world's path has two entries on a tick with a gripper command)
-    # The hold's setpoints went out through the context: a zero velocity on each tick the frame had moved, the point otherwise.
-    assert context.velocity_sets and context.velocity_sets[0] == pytest.approx(world.stepped_s, abs=0.01)
-    assert len(context.velocity_sets) == (1 if shape is step_tests.stays else len([t for t in context.velocity_sets if t - world.stepped_s < 1.2]))
+    # The hold's setpoints went out through the context: an attitude while the frame moved fast and 0.3 s more, the point after.
+    assert context.lean_sets and context.lean_sets[0] == pytest.approx(world.stepped_s, abs=0.01)
+    assert context.lean_sets[-1] - world.stepped_s <= (0.45 if shape is step_tests.stays else 1.6)
     # From the step on nothing is commanded in the global frame, and a failure's abort is a landing.
     after = [command for command, point in zip(world.commands, world.path) if point[0] >= world.stepped_s]
     assert all(command.frame != recovery_flight.GLOBAL for command in after)
@@ -143,8 +146,8 @@ def test_with_the_flag_off_a_step_is_not_looked_at_and_nothing_of_the_guards_is_
         def position_step(self):
             raise AssertionError("the guard is not asked with the flag off")
 
-        def set_local_velocity_setpoint(self, *args, **kwargs):
-            raise AssertionError("no zero-velocity setpoint with the flag off")
+        def set_attitude_lean_setpoint(self, *args, **kwargs):
+            raise AssertionError("no attitude setpoint with the flag off")
 
     mission_, context, world, status = fly(features=mission_tests.ON, context_class=NeverAsked, step_in=recovery_flight.VERIFY_ATTACH)
     assert world.moved_after_the_step() > 5.0  # the vehicle went with the step: what the flag is for
@@ -158,7 +161,7 @@ def test_a_step_that_cannot_be_followed_is_no_position_and_said_once(state, ends
     assert any(ends in line for line in context.errors) and context.named == "LAND"
     (lost,) = said(context, "position step: the local position can no longer be followed")
     assert "velocity" in lost and "no position" in lost
-    assert not context.velocity_sets
+    assert not context.lean_sets
     after = [command for command, point in zip(world.commands, world.path) if point[0] >= world.stepped_s]
     assert all(command.frame is None for command in after)  # nothing new is commanded into a frame that is not known
 
@@ -170,7 +173,7 @@ def test_the_executor_without_a_guard_is_flown_as_with_the_flag_off():
         guard_on = False
 
     mission_, context, world, status = fly(context_class=NoGuard)
-    assert status == MissionStatus.SUCCESS and not context.velocity_sets and math.hypot(*world.bucket) < 0.4
+    assert status == MissionStatus.SUCCESS and not context.lean_sets and math.hypot(*world.bucket) < 0.4
 
 
 def test_a_pickup_and_a_boundary_placed_after_a_step_are_placed_in_the_frame_as_it_has_moved():

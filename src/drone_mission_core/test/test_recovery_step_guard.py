@@ -47,6 +47,7 @@ SHORT = (rf.ACQUIRE, rf.LOST_TARGET, rf.CARRYING_FAULT)  # states the test world
 class SteppedWorld(flight_tests.World):
     def __init__(self, step_in=None, shape=stays, delay_s=None, followed=True, velocity=True, heals=False, place_after_s=0.0, home_fix=None, **world):
         super().__init__(**world)
+        self.leans = True  # the vehicle's lean and velocity are given, for the hold
         self.place_after_s, self.home_fix = place_after_s, home_fix  # the pickup cannot be placed before then; a homing fix, as test_recovery_flight.seen_within makes one
         delay_s = (0.0 if step_in in SHORT else 0.3) if delay_s is None else delay_s
         self.step_in, self.shape, self.delay_s, self.followed, self.velocity, self.heals = step_in, shape, delay_s, followed, velocity, heals
@@ -89,6 +90,7 @@ class SteppedWorld(flight_tests.World):
         home = None if self.home_fix is None or self.flight is None else self.home_fix(self.flight, self)
         reading = dataclasses.replace(
             reading, e=e, n=n, target=target, fix=self.anchor.to_global(e, n) if self.gps else None,
+            lean_en=(0.0, 0.0) if self.leans else None, velocity_en=velocity if self.leans else None,
             homing=None if home is None else dataclasses.replace(home, e=home.e + self.offset[0], n=home.n + self.offset[1]),
             pickup_en=moved(reading.pickup_en, shift) if self.t - 100.0 >= self.place_after_s else None, boundary=None if reading.boundary is None else tuple(moved(corner, shift) for corner in reading.boundary),
         )  # fmt: skip
@@ -105,8 +107,8 @@ class SteppedWorld(flight_tests.World):
         if self.state.hold:
             self.held.append(command)
         sent = command
-        if command.frame == rf.LOCAL and getattr(command, "zero_velocity", False):
-            sent = dataclasses.replace(command, frame=None)  # a zero-velocity setpoint: the vehicle stays where it is
+        if command.frame == rf.LOCAL and command.lean is not None:
+            sent = dataclasses.replace(command, frame=None)  # an attitude that holds it against no wind: the vehicle stays where it is
         elif command.frame == rf.LOCAL:
             sent = dataclasses.replace(command, e=command.e - self.offset[0], n=command.n - self.offset[1])
         elif command.frame == rf.GLOBAL:
@@ -210,7 +212,7 @@ def test_with_the_flag_off_not_one_command_changes_whatever_the_guard_says():
     # The flag on and no step: the same commands again (the guard does nothing until the frame moves).
     quiet = commands(rf.RecoveryFlight(flight_tests.plan(position_step_guard=True)), lambda reading, world: dataclasses.replace(reading, step=rf.FrameStep()))
     assert quiet == plain
-    assert not any(command.zero_velocity for _state, command in plain)
+    assert not any(command.lean is not None for _state, command in plain)
     assert rf.Plan(hook_below_m=0.5, suspension_length_m=0.3, vehicle_kg=4.0, load_kg=1.0).position_step_guard is False and rf.Readings(now_s=0.0).step is None
 
 
@@ -223,26 +225,50 @@ def test_the_plan_takes_the_flag_from_the_sequence():
     assert rf.STEP_FLAG == ps.FLAG
 
 
-def test_while_the_frame_is_moving_the_hold_changes_its_kind_of_setpoint_each_tick_and_ends_on_the_point():
-    """ArduCopter's Guided mode starts its position controller again, at the vehicle's own position, whenever the kind
-    of setpoint changes (mode_guided.cpp, pva_control_start). A frame that slides with no reset reported leaves that
-    controller's target behind; a change of kind each tick the frame has moved drops the target where the vehicle is."""
+def test_while_the_frame_is_moving_fast_the_hold_is_an_attitude_and_the_point_is_given_back_once():
+    """(What the attitude does to the vehicle is test_step_hold_closed_loop.py's, against a model of the flight
+    controller. Here: which setpoint goes out when.)"""
     flight, world = stepped(rf.VERIFY_ATTACH, shape=slides)
-    fly(flight, world, until=lambda f, w: w.stepped_s is not None and w.t - w.stepped_s > 6.0)
+    fly(flight, world, until=lambda f, w: w.stepped_s is not None and w.t - w.stepped_s > 7.0)
     held = [(point[0] - world.stepped_s, command) for command, point in zip(world.commands, world.path) if point[5]]
-    sliding = [command.zero_velocity for since, command in held if 0.25 <= since <= 0.75]  # the frame moves 0.2 to 0.7 m a tick here
-    assert len(sliding) >= 9 and all(a != b for a, b in zip(sliding, sliding[1:]))
-    assert held[0][1].zero_velocity  # the tick the step came
-    at_rest = [command for since, command in held if since >= 1.5]
-    assert at_rest and not any(command.zero_velocity for command in at_rest)
     assert all(command.frame == rf.LOCAL for _since, command in held)
-    # The point of the hold moves with the frame: over the ground it is one place throughout.
-    points = [(command.e - world.shape(since)[0], command.n - world.shape(since)[1]) for since, command in held if not command.zero_velocity]
-    assert max(math.hypot(point[0] - points[0][0], point[1] - points[0][1]) for point in points) <= 0.02
-    # One step in one sample: one change of kind, and back.
+    leaning = [since for since, command in held if command.lean is not None]
+    assert leaning[0] == pytest.approx(0.0, abs=0.01)  # from the tick the step came
+    assert 1.0 <= leaning[-1] <= 1.6  # through the slide (which moves fast for 1.1 s) and the 0.3 s after
+    assert all(command.lean is not None for since, command in held if since <= leaning[-1])  # without a break: one stretch
+    assert all(command.lean == (0.0, 0.0) for _since, command in held if command.lean is not None)  # level, as it was before the step, and still
+    # After it the point, where the vehicle then is, moving with the frame: over the ground one place throughout.
+    points = [(command.e - world.shape(since)[0], command.n - world.shape(since)[1]) for since, command in held if since > leaning[-1]]
+    assert len(points) > 20 and max(math.hypot(point[0] - points[0][0], point[1] - points[0][1]) for point in points) <= 0.02
+    # One step in one sample: the attitude for the 0.3 s the frame must be still, then the point.
     flight, world = stepped(rf.VERIFY_ATTACH, shape=stays)
     fly(flight, world, until=lambda f, w: w.stepped_s is not None and w.t - w.stepped_s > 4.0)
-    assert [command.zero_velocity for command in world.held][:3] == [True, False, False] and sum(command.zero_velocity for command in world.held) == 1
+    kinds = [command.lean is not None for command in world.held]
+    assert kinds[:6] == [True] * 6 and sum(kinds) <= 8 and not any(kinds[8:])
+    # With no lean or velocity to go by: level, undamped, and the point when the frame has been still for 0.3 s.
+    flight, world = stepped(rf.VERIFY_ATTACH, shape=slides)
+    world.leans = False
+    fly(flight, world, until=lambda f, w: w.stepped_s is not None and w.t - w.stepped_s > 4.0)
+    kinds = [command.lean for command in world.held]
+    assert kinds[0] == (0.0, 0.0) and 20 <= sum(kind is not None for kind in kinds) <= 32 and kinds[-1] is None
+
+
+def test_the_lean_a_hold_keeps_is_the_one_of_the_second_before_the_step_damped_and_bounded():
+    flight = rf.RecoveryFlight(flight_tests.plan(position_step_guard=True))
+
+    def reading(t, hold, shift, lean, velocity):
+        return rf.Readings(now_s=t, e=shift[0], n=shift[1], up=5.0, yaw_rad=1.0, agl_m=5.0, agl_from_rangefinder=True, range_age_s=0.05,
+                           step=rf.FrameStep(shift, hold, 1 if hold else 0), lean_en=lean, velocity_en=velocity)  # fmt: skip
+
+    for tick in range(40):  # two seconds of hover: leaning (1.0, -2.0) into a wind for the last second, more before
+        flight.update(reading(100.0 + tick * 0.05, False, (0.0, 0.0), (3.0, 3.0) if tick < 18 else (1.0, -2.0), (0.0, 0.0)))
+    command = flight.update(reading(102.0, True, (0.0, 5.0), (0.2, 0.1), (0.0, 0.0)))  # the step: whatever the lean reads on this tick
+    assert command.lean == pytest.approx((1.0, -2.0), abs=0.11)
+    command = flight.update(reading(102.05, True, (0.0, 5.6), (0.0, 0.0), (0.4, -0.2)))  # drifting: damped against it
+    assert command.lean == pytest.approx((1.0 - rf.STEP_DAMPING_PER_S * 0.4, -2.0 + rf.STEP_DAMPING_PER_S * 0.2), abs=0.11)
+    command = flight.update(reading(102.1, True, (0.0, 6.2), (0.0, 0.0), (-9.0, 0.0)))  # an absurd velocity: the lean is bounded
+    assert math.hypot(*command.lean) == pytest.approx(9.80665 * math.tan(math.radians(rf.STEP_LEAN_MAX_DEG)), abs=1.0e-6)
+    assert rf.STEP_LEAN_MAX_DEG < 30.0 and rf.STEP_LEAN_LIMIT_S < 5.0
 
 
 def test_a_states_time_limit_does_not_run_out_for_the_time_held_and_the_budget_still_does():

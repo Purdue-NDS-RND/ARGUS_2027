@@ -170,3 +170,19 @@ def test_on_the_ground_before_arming_nothing_is_followed(executor_module, monkey
     fly_the_slide(wiring, node, BASE + 6 * S)
     assert node._mission_context.position_step() == node._position_step.state(wiring.now_ns)
     assert node._mission_context.position_step().steps == 0 and node._mission_context.position_step().shift == (0.0, 0.0)
+
+
+def test_the_holds_attitude_setpoint_leans_as_asked_does_not_climb_and_replaces_every_other_setpoint(executor_module, monkeypatch, wiring):
+    from drone_mission_core.position_step import lean_of, lean_quaternion
+
+    node = start_recovery(executor_module, monkeypatch, GUARD)
+    context = node._mission_context
+    context.set_local_position_setpoint(1.0, 2.0, 3.0)
+    context.set_attitude_lean_setpoint(1.0, -2.0, yaw_deg=90.0)
+    sent = node._managed_attitude_setpoint
+    orientation = (sent.orientation.x, sent.orientation.y, sent.orientation.z, sent.orientation.w)
+    assert orientation == pytest.approx(lean_quaternion(1.0, -2.0, 1.5707963267948966)) and lean_of(orientation) == pytest.approx((1.0, -2.0))
+    assert sent.thrust == 0.5  # no climb, as ArduCopter's Guided mode reads an attitude target's thrust
+    assert context._managed_local_setpoint is None and node._managed_global_setpoint is None and node._managed_local_velocity_setpoint is None
+    context.set_local_position_setpoint(1.0, 2.0, 3.0)  # and the point, given back, replaces it
+    assert node._managed_attitude_setpoint is None and context._managed_local_setpoint is not None

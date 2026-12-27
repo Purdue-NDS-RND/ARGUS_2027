@@ -172,7 +172,13 @@ STATE_LIMIT_S = {TRANSIT: 120.0, APPROACH: 60.0, CENTRE: 60.0, CONE_DESCENT: 90.
 LEG_SLACK_S = 30.0
 # The position step guard (flag position_step_guard).
 STEP_HOLD_LIMIT_S = 60.0  # held for steps of the local frame this long in all: a frame that keeps stepping is not one to fly in, and it is no position
-REANCHOR_M = 0.05  # the frame moved more than this since the last tick: the hold's setpoint changes kind (see _hold_for_step)
+STEP_MOVING_M = 0.05  # the frame moved more than this since the last tick: it is moving fast, and the hold leans instead of holding a point (see _hold_for_step)
+STEP_TRIM_S = 1.0  # the lean the hold keeps is the vehicle's own over this long before the step
+STEP_DAMPING_PER_S = 1.5  # m/s/s of lean against each m/s of reported velocity while leaning
+STEP_LEAN_MAX_DEG = 20.0  # the most the hold leans, trim and damping together (the flight controller's own limit is 30)
+STEP_LEAN_LIMIT_S = 4.0  # the most a hold leans in all; the slides in the logs move fast for 1.1 s
+STEP_STILL_S = 0.3  # the frame not moving fast for this long, and
+STEP_HANDBACK_MPS = 0.3  # the vehicle no faster than this: the position controller is given back
 HOLD_GAP_S = 0.25  # the mission's clock moves on this much over each hold: more than the gap a rule takes for unbroken watching (set_down.MAX_TICK_GAP_S), so nothing that must be seen without a break is counted across a hold
 
 
@@ -276,6 +282,8 @@ class Readings:
     mode: Optional[str] = None  # the flight controller's mode, for seeing that a landing asked for was taken
     boundary: Optional[Tuple[Tuple[float, float], ...]] = None  # the flight boundary's corners in the local frame, when one is given
     step: Optional[FrameStep] = None  # the position step guard's word, with its flag on; None: no guard
+    lean_en: Optional[Tuple[float, float]] = None  # with the guard: the horizontal acceleration the vehicle's attitude gives it now (east, north, m/s/s)
+    velocity_en: Optional[Tuple[float, float]] = None  # with the guard: the reported velocity (east, north, m/s)
 
 
 @dataclass(frozen=True)
@@ -292,7 +300,7 @@ class Command:
     attempt: int = 0  # the number its acknowledgement must carry
     mode: Optional[str] = None  # LAND, on the tick it is asked for
     reason: str = ""
-    zero_velocity: bool = False  # with LOCAL, in a hold for a step: this tick the setpoint is a zero velocity, not the point
+    lean: Optional[Tuple[float, float]] = None  # with LOCAL, in a hold for a step while the frame is moving fast: no position setpoint this tick, but an attitude that leans for this horizontal acceleration (east, north, m/s/s), with no climb
 
 
 class RecoveryFlight:
@@ -355,7 +363,11 @@ class RecoveryFlight:
         self.held_s = 0.0  # held for steps, in all: the mission's clock stood still for it
         self._shift = (0.0, 0.0)  # how far everything held in the local frame has been moved
         self._holding_step = False
-        self._hold_velocity = False  # the kind of the hold's last setpoint
+        self._lean_window: List[Tuple[float, Tuple[float, float]]] = []  # the vehicle's lean over the last second, outside a hold
+        self._lean_trim: Optional[Tuple[float, float]] = None  # the lean a hold keeps: the one of the second before its step
+        self._leaning = False  # the hold's setpoint is an attitude now
+        self._lean_used_s = 0.0
+        self._frame_still_s = 0.0
         self._frame_given_up = False  # held STEP_HOLD_LIMIT_S in all: no position for the rest of the mission
 
     # --- small helpers -----------------------------------------------------------------
@@ -505,7 +517,9 @@ class RecoveryFlight:
                     self.held_s -= HOLD_GAP_S
                     now += HOLD_GAP_S
                     self._centred_since_s = self._homing_candidate = None
-                self._holding_step = self._hold_velocity = False
+                self._holding_step = self._leaning = False
+                if r.lean_en is not None:
+                    self._lean_window = [item for item in self._lean_window if r.now_s - item[0] <= STEP_TRIM_S] + [(float(r.now_s), r.lean_en)]
         if self._started_s is None:
             self._started_s = self._state_since_s = now
         last_s = self._last_s
@@ -620,12 +634,30 @@ class RecoveryFlight:
         """A step of the local frame is being followed, or was until less than a second ago: hold. No descent, no
         gripper command, no change of state, and no state's time runs.
 
-        The hold is where the vehicle is when it begins, and that point moves with the frame. While the frame is
-        moving the setpoint changes kind each tick, the point and a zero velocity by turns: ArduCopter's Guided mode
-        starts its position controller again at the vehicle's own position whenever the kind of setpoint changes
-        (mode_guided.cpp, pva_control_start), and that is what keeps the vehicle from chasing a frame that slides
-        with no reset reported (its controller's own target, shaped at the vehicle's speed and acceleration, is
-        left behind by such a slide). With the frame at rest the setpoint is the point.
+        The hold is where the vehicle is when it begins, and that point moves with the frame.
+
+        While the frame is moving fast (more than STEP_MOVING_M since the last tick) the hold does not use the
+        horizontal position at all. A slide of the frame carries no reset the flight controller is told of, so its
+        position controller sees the vehicle sliding away from a target it can only move at the vehicle's own speed
+        and acceleration, and chases it (1.4 m in the flights of 26 December). So the setpoint is then an attitude
+        (Guided's angle target, which runs no horizontal position control; no climb): the lean the vehicle had in
+        the second before the step, which is what was holding it still against the wind, with a small damping on
+        the reported velocity, which stays honest through a step. The lean is bounded (STEP_LEAN_MAX_DEG) and so is
+        its time (STEP_LEAN_LIMIT_S in one hold). The position controller is given back once: when the frame has
+        not moved fast for STEP_STILL_S and the vehicle is near still, the setpoint is the point where the vehicle
+        then is. Coming from the attitude target, the flight controller starts its position controller from the
+        vehicle's own position, velocity and lean (AC_PosControl::init_xy_controller, with the controller not
+        active).
+
+        It is NOT done by changing between a position and a velocity setpoint: each such change starts the position
+        controller again while it is active, which keeps its acceleration target and zeroes its velocity error, and
+        ten of those a second accelerate the vehicle without limit. That hold was flown on 27 December 2026 and
+        crashed the sim vehicle in a slide (docs/results/2026-12-27-position-step-guard.md).
+
+        With no lean of its own to go by the attitude is level, and with no velocity it is not damped and the point is
+        given back when the frame has been still for STEP_STILL_S: any position setpoint while the frame slides is
+        chased (1.6 m at 2.3 m/s in the closed-loop model, with the point moved as fast as the mission can move it),
+        and a second of level flight is not.
 
         The flight controller's own landing is not commanded over, and cannot be held: it is asked for again if it
         was not taken (as at any other time, and on the running clock), and nothing else is done: no gripper command
@@ -636,6 +668,7 @@ class RecoveryFlight:
         why = "the local position stepped: holding while the step is followed, and a second more"
         if self._landing or self.state in (LANDING, CARRYING_FAULT):
             return Command(RUNNING, mode=self._land(r, now, why).mode, reason=why)
+        tick_s = 0.0 if last_s is None else max(0.0, now - last_s)
         if last_s is not None:
             self.held_s += now - last_s
             self._last_s = last_s
@@ -643,8 +676,28 @@ class RecoveryFlight:
                 self._target_seen_s -= now - last_s
         if not self._holding_step:
             self._holding_step, self._cmd = True, (r.e, r.n, r.up)
-        self._hold_velocity = not self._hold_velocity if frame_moved_m > REANCHOR_M else False
-        return Command(RUNNING, LOCAL, *self._cmd, reason=why, zero_velocity=self._hold_velocity)
+            before = [lean for at_s, lean in self._lean_window if 0.0 <= r.now_s - at_s <= STEP_TRIM_S + 0.25]
+            self._lean_trim = (sum(lean[0] for lean in before) / len(before), sum(lean[1] for lean in before) / len(before)) if before else r.lean_en
+            self._leaning, self._lean_used_s, self._frame_still_s = False, 0.0, 0.0
+        moving = frame_moved_m > STEP_MOVING_M
+        self._frame_still_s = 0.0 if moving else self._frame_still_s + tick_s
+        may_lean = self._lean_used_s < STEP_LEAN_LIMIT_S
+        if moving and may_lean:
+            self._leaning = True
+        if self._leaning:
+            trim, velocity = self._lean_trim or (0.0, 0.0), r.velocity_en or (0.0, 0.0)
+            near_still = r.velocity_en is None or math.hypot(*r.velocity_en) <= STEP_HANDBACK_MPS
+            if may_lean and not (self._frame_still_s >= STEP_STILL_S and near_still):
+                self._lean_used_s += tick_s
+                east = trim[0] - STEP_DAMPING_PER_S * velocity[0]
+                north = trim[1] - STEP_DAMPING_PER_S * velocity[1]
+                most, size = grip.GRAVITY_MPS2 * math.tan(math.radians(STEP_LEAN_MAX_DEG)), math.hypot(east, north)
+                if size > most:
+                    east, north = east * most / size, north * most / size
+                return Command(RUNNING, LOCAL, *self._cmd, reason=why, lean=(east, north))
+            # The position controller is given back, here, where the vehicle is.
+            self._leaning, self._cmd = False, (r.e, r.n, r.up)
+        return Command(RUNNING, LOCAL, *self._cmd, reason=why)
 
     # --- out to the bucket -------------------------------------------------------------
 

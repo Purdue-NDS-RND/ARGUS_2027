@@ -219,6 +219,49 @@ class StepFollower:
         return math.hypot(high_east - low_east, high_north - low_north) < SETTLE_M
 
 
+G_MPS2 = 9.80665
+
+
+def lean_of(orientation: Sequence[float]) -> Optional[Pair]:
+    """The horizontal acceleration (east, north, m/s/s) a vehicle's attitude gives it: g times its lean, in the direction
+    it leans. `orientation` is x, y, z, w as MAVROS's pose has it (body forward-left-up in east-north-up). None for an
+    attitude that is no hover's (over 60 degrees) or not a rotation."""
+    try:
+        x, y, z, w = (float(value) for value in orientation)
+    except (TypeError, ValueError):
+        return None
+    norm = math.sqrt(x * x + y * y + z * z + w * w)
+    if not math.isfinite(norm) or norm < 1.0e-6:
+        return None
+    x, y, z, w = x / norm, y / norm, z / norm, w / norm
+    up = (2.0 * (x * z + w * y), 2.0 * (y * z - w * x), 1.0 - 2.0 * (x * x + y * y))  # the body's up axis in east-north-up
+    if up[2] < 0.5:
+        return None
+    return (G_MPS2 * up[0] / up[2], G_MPS2 * up[1] / up[2])
+
+
+def lean_quaternion(east_mps2: float, north_mps2: float, yaw_rad: float) -> Tuple[float, float, float, float]:
+    """The attitude (x, y, z, w, as `lean_of` reads one) that leans for a horizontal acceleration, heading `yaw_rad`
+    (from east, anticlockwise)."""
+    size = math.sqrt(east_mps2 * east_mps2 + north_mps2 * north_mps2 + G_MPS2 * G_MPS2)
+    up = (east_mps2 / size, north_mps2 / size, G_MPS2 / size)
+    ahead = (math.cos(yaw_rad), math.sin(yaw_rad), 0.0)
+    left = (up[1] * ahead[2] - up[2] * ahead[1], up[2] * ahead[0] - up[0] * ahead[2], up[0] * ahead[1] - up[1] * ahead[0])
+    length = math.sqrt(sum(value * value for value in left))
+    left = tuple(value / length for value in left)
+    forward = (left[1] * up[2] - left[2] * up[1], left[2] * up[0] - left[0] * up[2], left[0] * up[1] - left[1] * up[0])
+    m00, m10, m20 = forward
+    m01, m11, m21 = left
+    m02, m12, m22 = up
+    # (the lean is under 90 degrees and the heading is the body's own, so w is the largest term but for a heading near due west)
+    trace = m00 + m11 + m22
+    if trace > 0.0:
+        s = 2.0 * math.sqrt(trace + 1.0)
+        return ((m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, 0.25 * s)
+    s = 2.0 * math.sqrt(1.0 + m22 - m00 - m11)
+    return ((m02 + m20) / s, (m12 + m21) / s, 0.25 * s, (m10 - m01) / s)
+
+
 Listener = Callable[[int, int, Pair], None]
 
 
@@ -299,4 +342,4 @@ def attach_position_step(node: Any, specs: Iterable[Any], pose_buffer: Any) -> O
     return guard
 
 
-__all__ = ["FLAG", "StepState", "StepRecord", "StepFollower", "PositionStepGuard", "attach_position_step"]
+__all__ = ["FLAG", "StepState", "StepRecord", "StepFollower", "PositionStepGuard", "attach_position_step", "lean_of", "lean_quaternion"]

@@ -58,9 +58,10 @@ what the local frame has done. What the mission itself keeps in that frame
 (the pickup's place, the boundary's corners, where the track was last) is
 moved by the frame's shift, and the flight is given the guard's word, by
 which it moves what it holds, holds through the step, and flies home in the
-local frame with a landing for its abort (recovery_flight.py). A hold's
-setpoint is the point or, on a tick the frame has moved, a zero velocity
-(`set_local_velocity_setpoint`). A frame the guard can no longer follow is
+local frame with a landing for its abort (recovery_flight.py). For the hold
+the flight is also given the vehicle's own lean (from the pose's attitude)
+and its reported velocity; a hold's setpoint is the point or, while the
+frame is moving fast, an attitude with no climb (`set_attitude_lean_setpoint`). A frame the guard can no longer follow is
 no position: the pose is not given to the flight. A latitude and longitude
 placed after a step is placed where it was before it and moved by the
 shift: the flight controller's own latitude and longitude moved with its
@@ -375,6 +376,15 @@ class PackageRecoveryMission(BaseMission):
         if pose is not None:
             position = pose.pose.position
             values.update(e=float(position.x), n=float(position.y), up=float(position.z), yaw_rad=_yaw_rad(pose.pose.orientation))
+            if step is not None:
+                # For a hold through a step: the lean the vehicle has, and the velocity it reports.
+                from drone_mission_core.position_step import lean_of
+
+                orientation = pose.pose.orientation
+                values["lean_en"] = lean_of((orientation.x, orientation.y, orientation.z, orientation.w))
+                velocity = context.vehicle_velocity()
+                if velocity is not None:
+                    values["velocity_en"] = (float(velocity[0]), float(velocity[1]))
             if self._yaw_deg is None:
                 self._yaw_deg = math.degrees(values["yaw_rad"])  # the heading the mission began with is kept
         height = context.height_agl(self._ground_below_home_m)
@@ -428,10 +438,10 @@ class PackageRecoveryMission(BaseMission):
         if command.mode is not None:
             context.clear_all_setpoints()  # the flight controller's own landing: nothing of ours is commanded over it
             context.request_mode_change(command.mode)
-        elif command.frame == rf.LOCAL and command.zero_velocity:
-            # A hold for a step of the local frame, on a tick the frame has moved (recovery_flight._hold_for_step).
+        elif command.frame == rf.LOCAL and command.lean is not None:
+            # A hold for a step of the local frame, while the frame is moving fast: an attitude, and no position (recovery_flight._hold_for_step).
             context.clear_global_position_setpoint()
-            context.set_local_velocity_setpoint(0.0, 0.0, 0.0, yaw_deg=yaw_deg)
+            context.set_attitude_lean_setpoint(command.lean[0], command.lean[1], yaw_deg=yaw_deg)
         elif command.frame == rf.LOCAL:
             context.clear_global_position_setpoint()
             context.set_local_position_setpoint(command.e, command.n, command.up, yaw_deg=yaw_deg)
