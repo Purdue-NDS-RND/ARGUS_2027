@@ -54,6 +54,7 @@ TOOLS = {
     "preflight": SIM_DIR / "preflight_check.py",  # beside flights whose scenario says what the preflight must say (PLT-10)
     "recovery_cv_check": SIM_DIR / "recovery_cv_check.py",  # beside flights with the green X and bucket detector on (REC-1)
     "flow_check": SIM_DIR / "flow_check.py",  # beside flights with the flow odometry on (REC-5)
+    "frame_saver": SIM_DIR / "frame_saver.py",  # beside flights whose scenario asks for the camera's frames of a stretch (a diagnostic)
 }
 ATTEMPT_CHECK_TIMEOUT_S = 600.0  # wall seconds for pulling the flight controller's log and making the bundle after a flight
 CLOCK_MARK_S = 5.0
