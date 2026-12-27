@@ -479,3 +479,21 @@ The run folder gets `gps_events.jsonl` and `gps_events.json`, and the report a "
 ```bash
 sim/run_scenarios.sh hover/gps_glitch --seeds 1 --variants off   # the pass flight
 ```
+
+## Estimator
+
+By default ArduPilot in the sim does not estimate its position: it flies on the simulator's own state (SITL's default, `AHRS_EKF_TYPE 10`). The vehicle knows exactly where it is, and a GPS glitch shows in the raw fix but moves the vehicle's position not at all. The aircraft flies on EKF3 (`AHRS_EKF_TYPE 3`), which GPS faults do move.
+
+`--estimator ekf3` flies a suite, a gate or a scenario on EKF3. The default, `sim`, writes nothing and is what every run has always been:
+
+```bash
+sim/run_scenarios.sh hover/gps_glitch --seeds 1 --variants off --estimator ekf3
+sim/run_scenarios.sh G0 --estimator ekf3          # results in sim/.state/suites/G0-ekf3-<time>
+python3 sim/gate.py check G0 sim/.state/suites/G0-ekf3-<time>
+```
+
+- The builder adds `AHRS_EKF_TYPE 3` as the last line of the run's `sitl.parm` and records `"estimator": "ekf3"` in `scenario.json`. Without the option `sitl.parm` is byte for byte what it was (`sim/test/test_estimator_option.py` holds every shipped scenario to that). A scenario cannot set `AHRS_EKF_TYPE` in its own `sitl_params`.
+- After every flight `sim/ekf_log.py readback` finds the flight's own dataflash log in `sim/.state/sitl/logs`, reads `AHRS_EKF_TYPE` from it and writes `ekf_readback.json`; the report has an "Estimator" row. An `ekf3` flight that armed and whose log does not say 3, or that left no log, is INVALID, whether it passed or failed.
+- `ekf_readback.json` also has how far EKF3's position (`XKF1`) was from the simulator's (`SIM2`) on the ground, hovering and moving, and what the position the vehicle flew on did through each GPS fault: held, moved slowly, or jumped. EKF3 runs and logs under both estimators, so `python3 sim/ekf_log.py offsets <log.BIN>...` and `glitches` work on any flight's log.
+- `sim/gate.py check` refuses folders that mix the two estimators, and the gate's result file names the one it was flown on.
+- Nothing else is changed with it: no GPS noise is added, and no EKF parameter but the one.

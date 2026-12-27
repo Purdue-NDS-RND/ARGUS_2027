@@ -30,6 +30,7 @@ from estimator_check import read_estimator_check, summary_lines as estimator_sum
 from estimator_check import wanted as estimator_check_wanted  # noqa: E402
 from height_check import read_height_check, summary_lines as height_summary_lines  # noqa: E402
 from height_check import wanted as height_check_wanted  # noqa: E402
+from ekf_log import DEFAULT_ESTIMATOR, read_readback, summary_line as estimator_line  # noqa: E402
 from payload_bridge import read_bridge  # noqa: E402
 from inject import read_gps_events, summary_line as gps_line  # noqa: E402
 from inject import wanted as gps_events_wanted  # noqa: E402
@@ -114,6 +115,8 @@ def run_result(run_dir: Path) -> dict:
         "scenario": f"{manifest.get('mission', '?')}/{manifest.get('name', run_dir.name)}",
         "seed": manifest.get("seed"),
         "variant": manifest.get("variant", "off"),
+        "estimator": manifest.get("estimator", DEFAULT_ESTIMATOR),  # a run folder from before the option was flown on the default
+        "ekf_readback": read_readback(run_dir),  # AHRS_EKF_TYPE as the flight's own log has it (sim/ekf_log.py), or None
         "flags": manifest.get("flags") or {},
         "run_dir": str(run_dir),
         "status": "ERROR",
@@ -338,6 +341,14 @@ def run_result(run_dir: Path) -> dict:
             result.update(status="INVALID", reason=f"the flight was flown by the {DRIVER_REPORTS[tool]} but left no report ({tool}.json)")
         elif result["status"] == "OK" and not report.get("passed"):
             result.update(status="FAIL", reason=f"the {DRIVER_REPORTS[tool]} failed: " + (report.get("problem") or "no reason given"))
+    if result["estimator"] != DEFAULT_ESTIMATOR and result["status"] in ("OK", "FAIL", "TIMEOUT"):
+        # A flight asked onto another estimator proves nothing about it, pass or fail, unless its own log says it
+        # flew on it. (A vehicle that never armed left no log, and keeps its own status.)
+        readback = result["ekf_readback"]
+        if readback is None:
+            result.update(status="INVALID", reason=f"the flight was to be on estimator {result['estimator']} but nothing was read back from its flight log (ekf_readback.json)")
+        elif not readback.get("matches"):
+            result.update(status="INVALID", reason=f"the flight was to be on estimator {result['estimator']} but its log does not say so: " + (readback.get("problem") or "no reason given"))
     wanted = [str(line) for line in manifest.get("expect_log") or []]
     if wanted:
         # A flight can pass its judge without doing what the scenario is there to show (a height guard that never
@@ -508,6 +519,7 @@ def render_report(result: dict) -> str:
         f"| Result | {result['headline'] or 'n/a'} |",
         f"| Flight time, arm to disarm (sim time) | {_number(result['flight_s'], '{:.0f} s')} |",
         f"| Real-time factor while armed | {_number(result['real_time_factor'])} |",
+        f"| Estimator | {estimator_line(result['estimator'], result['ekf_readback'])} |",
         *_time_check_rows(result),
         *_projection_check_rows(result),
         *_estimator_check_rows(result),
@@ -544,6 +556,8 @@ def suite_table(results: list[dict]) -> str:
     for result in results:
         rows.setdefault((result["scenario"], result["seed"]), {})[result["variant"]] = result
     lines = [
+        "Estimator: " + ", ".join(sorted({result.get("estimator", DEFAULT_ESTIMATOR) for result in results})),
+        "",
         "| Scenario | Seed | 2026 (flags off) | Points | Result | 2027 (flags on) | Points | Result |",
         "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ]

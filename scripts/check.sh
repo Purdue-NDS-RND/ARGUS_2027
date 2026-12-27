@@ -115,6 +115,7 @@ run_test "" tools/test/test_impulse_rig.py
 run_test "" tools/test/test_ground_station.py
 run_test "" tools/test/test_dataflash_params.py
 run_test "" sim/test/test_nightly.py
+run_test "" sim/test/test_ekf_log.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_centring_controller.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_release_gates.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_set_down.py
@@ -269,6 +270,7 @@ else
     run_test "" sim/test/test_recovery_cv_check.py
     run_test "" sim/test/test_inject.py
     run_test "" sim/test/test_loc_check.py
+    run_test "" sim/test/test_estimator_option.py
     run_test src/drone_utils src/drone_utils/test/test_stream_keeper.py
     run_test src/drone_utils src/drone_utils/test/test_health.py
     run_test src/drone_utils src/drone_utils/test/test_health_monitor_node.py

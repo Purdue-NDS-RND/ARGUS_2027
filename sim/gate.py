@@ -15,6 +15,10 @@ run folders the runner left and prints PASS, FAIL or INVALID:
   INVALID  a flight has only runs the sim was too slow to count: fly it again
            and check both folders together
 
+A gate is checked on one estimator at a time (`sim/run_scenarios.sh --estimator`,
+recorded in each run's scenario.json): folders that mix runs on the sim's own
+estimator with runs on EKF3 are refused, and the result file names the one.
+
 The first run of a flight that counts is the one judged. A flight is flown
 again only when its run was INVALID, never because the vehicle did badly.
 Exit code 0 PASS, 1 FAIL, 3 INVALID, 2 could not check.
@@ -45,6 +49,7 @@ from pathlib import Path
 SIM_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SIM_DIR))
 
+from ekf_log import DEFAULT_ESTIMATOR  # noqa: E402
 from runner.suites import scenario_path  # noqa: E402
 
 GATES_FILE = SIM_DIR / "scenarios" / "gates.yaml"
@@ -232,10 +237,26 @@ def _label(scenario: str, seed, variant: str) -> str:
     return f"{scenario} seed {seed} flags {variant}"
 
 
+def estimator_of(runs: list[dict]) -> str:
+    """The one estimator the runs were flown on. Runs on two are never judged together."""
+    counts: dict[str, int] = {}
+    for run in runs:
+        manifest = run.get("manifest") or {}
+        if not manifest:
+            continue  # a scenario that did not build left no scenario.json: it was flown on nothing
+        estimator = manifest.get("estimator", DEFAULT_ESTIMATOR)  # a run from before the option: the default
+        counts[estimator] = counts.get(estimator, 0) + 1
+    if len(counts) > 1:
+        found = ", ".join(f"{count} on {estimator}" for estimator, count in sorted(counts.items()))
+        raise GateError(f"these folders mix estimators ({found}): check each estimator's flights on their own")
+    return next(iter(counts), DEFAULT_ESTIMATOR)
+
+
 def check(name: str, runs: list[dict]) -> dict:
     """PASS, FAIL or INVALID for a gate, given every run flown for it (in the order flown)."""
 
     definition = definition_of(name)
+    estimator = estimator_of(runs)
     if definition.get("waiting"):
         raise GateError(f"gate {name} is not a sim gate: it {definition['waiting']}")
     needed = flights(name)
@@ -276,6 +297,7 @@ def check(name: str, runs: list[dict]) -> dict:
         reasons.append("rule(s) not met: " + "; ".join(rule["name"] for rule in failed))
     return {
         "gate": name,
+        "estimator": estimator,
         "verdict": verdict,
         "reason": ". ".join(reasons),
         "pass_line": definition["pass"],
@@ -336,6 +358,7 @@ def render_result(verdict: dict, runs: list[dict], command: str) -> str:
         f"- **Pass rule:** {verdict['pass_line']}",
         f"- **Commit:** `{_commit()}`",
         f"- **Flags:** {flags}" + (f"; on: {', '.join(on)}" if on else "; none on"),
+        f"- **Estimator:** {verdict['estimator']}" + (" (the sim's default: ArduPilot flies on the simulator's own state)" if verdict["estimator"] == DEFAULT_ESTIMATOR else " (`--estimator` of sim/run_scenarios.sh)"),
         f"- **Command:** `{command}`, then `python3 sim/gate.py check {name} <suite folder>`",
         "",
         "## Rules",
@@ -391,7 +414,7 @@ def main(argv: list[str] | None = None) -> int:
     except (GateError, OSError, json.JSONDecodeError) as error:
         print(f"gate: {error}", file=sys.stderr)
         return 2
-    print(f"{args.gate}: {verdict['verdict']}" + (f" ({verdict['reason']})" if verdict["reason"] else ""))
+    print(f"{args.gate}: {verdict['verdict']}" + (f" ({verdict['reason']})" if verdict["reason"] else "") + f" [estimator {verdict['estimator']}]")
     for rule in verdict["rules"]:
         print(f"  {'ok  ' if rule['passed'] else 'FAIL'} {rule['name']}: {rule['found']}")
     if args.write:
