@@ -363,7 +363,7 @@ def test_the_message_is_the_same_however_the_camera_is_mounted_and_its_other_fie
         messages = fo.OpticalFlowMessages(FOCAL, mount)
         messages.fields(sample, SENT_FROM_NS)
         fields = messages.fields(sample, SENT_FROM_NS + 50_000_000)
-        assert same is None or fields == pytest.approx(same)
+        assert same is None or (fields.keys() == same.keys() and all(fields[key] == pytest.approx(same[key]) for key in same))  # field by field: pytest's approx takes no tuples inside a dictionary
         same = fields
         assert fo.flow_rate_body(sample, FOCAL, mount) == pytest.approx((0.1 - 0.5 / 10.0, -(-0.2 + 1.0 / 10.0)))  # about forward: roll less right over height; about left: minus (pitch plus forward over height)
     assert same["flow_rate"] == pytest.approx((0.05, 0.1)) and same["flow"] == (1.0, 2.0)  # 0.05 and 0.1 rad/s over 0.05 s; MAVROS turns y over
