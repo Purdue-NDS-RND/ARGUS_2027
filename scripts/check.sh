@@ -117,6 +117,7 @@ run_test "" tools/test/test_dataflash_params.py
 run_test "" sim/test/test_nightly.py
 run_test "" sim/test/test_ekf_log.py
 run_test "" sim/test/test_recovery_ekf.py
+run_test "" sim/test/test_step_replay.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_centring_controller.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_release_gates.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_set_down.py
@@ -126,6 +127,7 @@ run_test src/drone_mission_core src/drone_mission_core/test/test_cone_descent.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_recovery_grip.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_recovery_return.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_recovery_flight.py
+run_test src/drone_mission_core src/drone_mission_core/test/test_position_step.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_gps_route.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_step_probe.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_fence_demo.py
