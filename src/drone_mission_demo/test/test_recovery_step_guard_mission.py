@@ -72,6 +72,11 @@ class SteppedContext(mission_tests.Context):
     def vehicle_velocity(self):
         return (0.0, 0.0, 0.0)  # (the test world's vehicle is where it is told at once: still whenever it holds)
 
+    def set_local_velocity_setpoint(self, east_mps, north_mps, up_mps=0.0, yaw_deg=90.0):
+        assert (east_mps, north_mps, up_mps) == (0.0, 0.0, 0.0)
+        self.stands = getattr(self, "stands", []) + [round(self.world.t, 2)]
+        self.command = recovery_flight.Command()
+
     def set_attitude_lean_setpoint(self, east_mps2, north_mps2, yaw_deg=90.0):
         assert (round(east_mps2, 6), round(north_mps2, 6)) == (0.0, 0.0)  # level before the step, and still: the hold's lean is level
         self.lean_sets.append(round(self.world.t, 2))
@@ -164,6 +169,25 @@ def test_a_step_that_cannot_be_followed_is_no_position_and_said_once(state, ends
     assert not context.lean_sets
     after = [command for command, point in zip(world.commands, world.path) if point[0] >= world.stepped_s]
     assert all(command.frame is None for command in after)  # nothing new is commanded into a frame that is not known
+
+
+def test_when_the_frame_is_given_up_in_the_middle_of_a_lean_one_zero_velocity_replaces_the_attitude():
+    class VelocityGoes(step_tests.SteppedWorld):
+        def readings(self):
+            if self.stepped_s is not None and self.t - self.stepped_s >= 0.4:
+                self.velocity = False
+            return super().readings()
+
+    world = VelocityGoes(step_in=recovery_flight.CENTRE, shape=step_tests.slides)
+    context = SteppedContext(world)
+    mission_ = mission_tests.mission(features=GUARD)
+    mission_.on_enter(context)
+    world.flight = mission_.flight
+    status = MissionStatus.RUNNING
+    while status == MissionStatus.RUNNING:
+        status = context.tick(mission_)
+    assert status == MissionStatus.FAILURE and world.state.lost
+    assert context.lean_sets and len(context.stands) == 1 and context.stands[0] == pytest.approx(context.lean_sets[-1] + 0.05, abs=0.01)
 
 
 def test_the_executor_without_a_guard_is_flown_as_with_the_flag_off():

@@ -250,7 +250,36 @@ def test_while_the_frame_is_moving_fast_the_hold_is_an_attitude_and_the_point_is
     world.leans = False
     fly(flight, world, until=lambda f, w: w.stepped_s is not None and w.t - w.stepped_s > 4.0)
     kinds = [command.lean for command in world.held]
-    assert kinds[0] == (0.0, 0.0) and 20 <= sum(kind is not None for kind in kinds) <= 32 and kinds[-1] is None
+    assert kinds[0] == (0.0, 0.0) and all(kind == (0.0, 0.0) for kind in kinds if kind is not None)
+    assert 0.05 * sum(kind is not None for kind in kinds) == pytest.approx(rf.STEP_LEAN_LIMIT_S, abs=0.11) or kinds[-1] is not None  # not given back early on a velocity that is not known
+
+
+def test_an_attitude_is_never_left_standing_when_the_position_goes_in_the_middle_of_a_lean():
+    """The frame is given up 0.4 s into a slide (the velocity goes): the flight has no position, and "the last setpoint
+    stands" must not mean the lean. One zero velocity goes out in its place."""
+
+    class VelocityGoes(SteppedWorld):
+        def readings(self):
+            if self.stepped_s is not None and self.t - self.stepped_s >= 0.4:
+                self.velocity = False
+            return super().readings()
+
+    for state, ends in ((rf.CENTRE, "fails"), (rf.RETURN, "lands with the bucket")):
+        flight = rf.RecoveryFlight(flight_tests.plan(position_step_guard=True))
+        world = VelocityGoes(step_in=state, shape=slides)
+        world.flight = flight
+        last = fly(flight, world)
+        assert world.state.lost and last.status == rf.FAILURE
+        after = [command for command, point in zip(world.commands, world.path) if point[0] >= world.stepped_s]
+        leans = [index for index, command in enumerate(after) if command.lean is not None]
+        stands = [index for index, command in enumerate(after) if command.stand]
+        assert leans and stands == [leans[-1] + 1], (leans[-3:], stands)  # the tick after the last lean, and only that one
+        assert all(command.frame is None and command.lean is None for command in after[stands[0]:])
+        assert (rf.CARRYING_FAULT in flight.transitions) == (ends == "lands with the bucket")
+    # With the flag off, or when no lean was the last thing sent, nothing of the kind is ever commanded.
+    flight, world = stepped(rf.CENTRE, velocity=False)
+    fly(flight, world)
+    assert not any(command.stand or command.lean is not None for command in world.commands)
 
 
 def test_the_lean_a_hold_keeps_is_the_one_of_the_second_before_the_step_damped_and_bounded():
@@ -260,8 +289,8 @@ def test_the_lean_a_hold_keeps_is_the_one_of_the_second_before_the_step_damped_a
         return rf.Readings(now_s=t, e=shift[0], n=shift[1], up=5.0, yaw_rad=1.0, agl_m=5.0, agl_from_rangefinder=True, range_age_s=0.05,
                            step=rf.FrameStep(shift, hold, 1 if hold else 0), lean_en=lean, velocity_en=velocity)  # fmt: skip
 
-    for tick in range(40):  # two seconds of hover: leaning (1.0, -2.0) into a wind for the last second, more before
-        flight.update(reading(100.0 + tick * 0.05, False, (0.0, 0.0), (3.0, 3.0) if tick < 18 else (1.0, -2.0), (0.0, 0.0)))
+    for tick in range(40):  # two seconds of hover: leaning (1.0, -2.0) into a wind for the last second, more before, and one tick at speed
+        flight.update(reading(100.0 + tick * 0.05, False, (0.0, 0.0), (3.0, 3.0) if tick < 18 or tick == 30 else (1.0, -2.0), (9.0, 0.0) if tick == 30 else (0.0, 0.0)))
     command = flight.update(reading(102.0, True, (0.0, 5.0), (0.2, 0.1), (0.0, 0.0)))  # the step: whatever the lean reads on this tick
     assert command.lean == pytest.approx((1.0, -2.0), abs=0.11)
     command = flight.update(reading(102.05, True, (0.0, 5.6), (0.0, 0.0), (0.4, -0.2)))  # drifting: damped against it
@@ -269,6 +298,12 @@ def test_the_lean_a_hold_keeps_is_the_one_of_the_second_before_the_step_damped_a
     command = flight.update(reading(102.1, True, (0.0, 6.2), (0.0, 0.0), (-9.0, 0.0)))  # an absurd velocity: the lean is bounded
     assert math.hypot(*command.lean) == pytest.approx(9.80665 * math.tan(math.radians(rf.STEP_LEAN_MAX_DEG)), abs=1.0e-6)
     assert rf.STEP_LEAN_MAX_DEG < 30.0 and rf.STEP_LEAN_LIMIT_S < 5.0
+    # A step that comes at speed (every tick of the second before it over 1.5 m/s): no lean of flying is kept, the hold is level and damped.
+    flight = rf.RecoveryFlight(flight_tests.plan(position_step_guard=True))
+    for tick in range(40):
+        flight.update(reading(100.0 + tick * 0.05, False, (0.0, 0.0), (2.5, 0.0), (4.0, 0.0)))
+    command = flight.update(reading(102.0, True, (0.0, 5.0), (2.5, 0.0), (4.0, 0.0)))
+    assert command.lean == pytest.approx((-9.80665 * math.tan(math.radians(rf.STEP_LEAN_MAX_DEG)), 0.0), abs=1.0e-6)  # braking, at the bound
 
 
 def test_a_states_time_limit_does_not_run_out_for_the_time_held_and_the_budget_still_does():

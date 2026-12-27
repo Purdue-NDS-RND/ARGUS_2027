@@ -438,6 +438,10 @@ class PackageRecoveryMission(BaseMission):
         if command.mode is not None:
             context.clear_all_setpoints()  # the flight controller's own landing: nothing of ours is commanded over it
             context.request_mode_change(command.mode)
+        elif command.stand:
+            # No setpoint of the flight's own this tick, and the last one sent was a hold's attitude: a zero velocity, so that no attitude is left standing.
+            context.clear_global_position_setpoint()
+            context.set_local_velocity_setpoint(0.0, 0.0, 0.0, yaw_deg=yaw_deg)
         elif command.frame == rf.LOCAL and command.lean is not None:
             # A hold for a step of the local frame, while the frame is moving fast: an attitude, and no position (recovery_flight._hold_for_step).
             context.clear_global_position_setpoint()

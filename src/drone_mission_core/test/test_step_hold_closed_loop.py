@@ -170,6 +170,10 @@ class GuardedHold:
         self.flight = rf.RecoveryFlight(flight_tests.plan(position_step_guard=True))
 
     def command(self, t, reported, velocity, lean, state):
+        if reported is None:  # (the mission's thin side: no position)
+            reading = rf.Readings(now_s=t, agl_m=5.0, mode="GUIDED", step=rf.FrameStep(state.shift, False, state.steps))
+            command = self.flight.update(reading)
+            return (VEL, None) if command.stand else None
         reading = rf.Readings(
             now_s=t, e=reported[0], n=reported[1], up=5.0, yaw_rad=math.pi / 2.0, agl_m=5.0, agl_from_rangefinder=True, range_age_s=0.05, mode="GUIDED",
             step=rf.FrameStep(state.shift, state.hold and not state.lost, state.steps), lean_en=lean, velocity_en=velocity,
@@ -226,7 +230,7 @@ def fly(hold, shape, wind=(0.0, 0.0), seconds=9.0, bucket=True, may_be_lost=Fals
             before, seen = velocity, (reported, velocity, tuple(model.lean))
         if index % 20 == 0 and seen is not None:  # the mission's tick, 20 a second
             if pending is not None:
-                model.send(*pending)
+                model.send(*pending)  # (None: no setpoint of its own this tick; the executor publishes the last one again)
             pending = hold.command(t, seen[0], seen[1], seen[2], follower.state(int(round(t * 1.0e9))))
         model.step()
         if at_step is None and t >= STEP_S:
@@ -299,6 +303,17 @@ def test_the_position_controller_is_given_back_once_with_the_vehicle_near_still_
     leaning = [t for t, (kind, _payload) in kinds if kind == ANGLE]
     assert 3.0 <= 0.05 * len(leaning) <= rf.STEP_LEAN_LIMIT_S + 0.06  # (in stretches: such a frame is still for a moment each time it turns)
     assert all(kind == POS for t, (kind, _payload) in kinds if t > leaning[-1])
+
+
+def test_a_position_that_goes_in_the_middle_of_a_lean_leaves_the_flight_controller_holding_and_not_an_attitude_standing():
+    class PositionGoes(GuardedHold):
+        def command(self, t, reported, velocity, lean, state):
+            return super().command(t, reported if t < STEP_S + 0.4 else None, velocity, lean, state)
+
+    for wind in ((0.0, 0.0), WIND):
+        moved, top_speed, top_lean, end, model = fly(PositionGoes(), shape_c, wind, seconds=12.0)
+        assert model.submode == VEL and model.inits == 1  # one zero velocity took the attitude's place: the controller holds by its own estimate
+        assert top_speed < 2.5 and math.hypot(*end) < 2.5 and math.hypot(*model.v) < 0.1  # it goes with what is left of the slide, as without the guard, and stops
 
 
 def test_with_no_lean_or_no_velocity_to_go_by_the_hold_is_level_and_undamped_and_still_no_position_is_chased():
