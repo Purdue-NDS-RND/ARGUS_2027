@@ -100,6 +100,7 @@ def test_the_schedule_gives_each_change_once_at_its_time_since_arming():
         ([{"at_s": "soon", "kind": "jam"}], "numbers of seconds"),
         ([{"at_s": 5, "kind": "rangefinder", "for_s": 5}], "scale"),
         ([{"at_s": 5, "kind": "rangefinder", "scale": 0.0}], "scale"),
+        ([{"at_s": 5, "kind": "rangefinder", "scale": 0.009}], "scale"),
         ([{"at_s": 5, "kind": "rangefinder", "scale": 2.5}], "scale"),
         ([{"at_s": 5, "kind": "rangefinder", "scale": "low"}], "scale"),
     ],
@@ -230,6 +231,27 @@ def test_a_mode_event_changes_no_parameter_and_carries_its_mode_to_the_injectors
     assert schedule.due(45.0) == [({}, {"event": "mode", "what": "on", "at_s": 45.0, "mode": "LOITER"})]
     assert schedule.due(70.0) == [({}, {"event": "mode", "what": "on", "at_s": 60.0, "mode": "LAND"})] and schedule.done
     assert inject.roles_needed(inject.check_events(events_)) == set()  # no SITL parameter is needed for it
+
+
+def test_a_mode_event_timed_from_the_climb_waits_for_the_climb_however_long_after_arming():
+    # The time trial's switch has to fall just as the takeoff ends, and lift-off comes 6.3 to 7.5 s after arming.
+    events_ = [{"at_s": 0.0, "after_climb_m": 13.4, "kind": "mode", "mode": "LOITER"}, {"at_s": 4.0, "after_climb_m": 13.4, "kind": "mode", "mode": "GUIDED"}, {"at_s": 30.0, "kind": "mode", "mode": "LAND"}]
+    schedule = inject.Schedule(inject.check_events(events_), APOLLO_LAT, {})
+    assert len(schedule) == 3 and schedule.climbs == {13.4}
+    assert schedule.due(12.7) == [] and schedule.due(12.7, {}) == [] and schedule.due(12.7, {10.0: 1.0}) == []  # not from arming, and not from another climb
+    assert schedule.due(13.1, {13.4: 0.0}) == [({}, {"event": "mode", "what": "on", "at_s": 0.0, "after_climb_m": 13.4, "mode": "LOITER"})]
+    assert schedule.due(15.0, {13.4: 1.9}) == [] and not schedule.done  # once, and the second waits its four seconds
+    assert [about["mode"] for _values, about in schedule.due(31.0, {13.4: 17.9})] == ["GUIDED", "LAND"] and schedule.done
+    never = inject.Schedule(inject.check_events(events_[:1]), APOLLO_LAT, {})
+    assert never.due(900.0, {}) == [] and not never.done  # a vehicle that never climbs so far: the change is not made, and the run says so
+
+
+@pytest.mark.parametrize("climb", [0.0, -3.0, "high", True])
+def test_a_climb_to_time_from_is_metres_above_zero_and_only_a_mode_event_takes_one(climb):
+    with pytest.raises(InjectError, match="after_climb_m"):
+        inject.check_events([{"at_s": 0.0, "after_climb_m": climb, "kind": "mode", "mode": "RTL"}])
+    with pytest.raises(InjectError, match="unknown setting"):
+        inject.check_events([{"at_s": 0.0, "after_climb_m": 13.4, "kind": "jam"}])
 
 
 @pytest.mark.parametrize("event", [{"at_s": 1.0, "kind": "mode"}, {"at_s": 1.0, "kind": "mode", "mode": "ACRO"}, {"at_s": 1.0, "kind": "mode", "mode": "LOITER", "for_s": 5.0}])
