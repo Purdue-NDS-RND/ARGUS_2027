@@ -168,6 +168,25 @@ def test_nothing_is_followed_before_the_vehicle_is_armed_and_the_first_pose_afte
     assert guard.state(8 * S).shift == pytest.approx((0.0, 10.0), abs=0.02)
 
 
+def test_a_disarm_while_a_step_is_followed_ends_the_following_and_the_hold_and_arming_again_starts_clean():
+    from drone_mission_core.pose_buffer import PoseBuffer
+
+    buffer, armed = PoseBuffer(), [True]
+    guard = ps.PositionStepGuard(buffer.velocity_at, lambda: armed[0])
+    held_at = None
+    for stamp_ns, position, velocity in poses(30.0, 12.0, shape_c):
+        armed[0] = not 2.4 * S <= stamp_ns < 9 * S  # touched down and disarmed 0.4 s into the slide; armed again at 9 s
+        buffer.add_pose(stamp_ns, (position[0], position[1], 0.0), (0.0, 0.0, 0.0, 1.0))
+        buffer.add_velocity(stamp_ns, (velocity[0], velocity[1], 0.0))
+        guard.on_pose(stamp_ns, position)
+        state = guard.state(stamp_ns)
+        if state.hold:
+            held_at = stamp_ns
+        assert not state.lost
+    assert 2.3 * S <= held_at < 2.4 * S + S // 30  # held until the disarm, and not a pose longer
+    assert guard.state(12 * S).steps == 1 and not guard.state(12 * S).following and not guard.state(12 * S).hold
+
+
 def test_a_hard_manoeuvre_and_a_gust_are_not_steps():
     def manoeuvre(t):  # 6 m/s^2 back and forth, to 9 m/s: harder than the vehicle flies
         return (9.0 * math.sin(0.66 * t), 9.0 * math.cos(0.66 * t))

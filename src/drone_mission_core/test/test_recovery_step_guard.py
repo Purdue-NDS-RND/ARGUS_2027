@@ -332,6 +332,24 @@ def test_a_set_down_felt_for_a_moment_before_a_hold_is_not_felt_without_a_break_
     assert not any(command.gripper for command in world.held)
 
 
+def test_the_second_centred_over_the_handle_begins_again_after_a_hold():
+    flight, world = stepped(None)
+    held_until = descent_at = None
+    for _ in range(20 * 200):
+        if world.entered_s is None and flight.state == rf.CENTRE and flight._centred_since_s is not None and world.t - flight._centred_since_s >= 0.6:
+            world.delay_s = 0.0
+            world.step_now()  # centred for 0.6 s of the second the cone asks for, and the frame steps
+        command = flight.update(world.readings())
+        if world.stepped_s is not None and held_until is None and not world.state.hold:
+            held_until = world.t
+        world.apply(command)
+        if flight.state == rf.CONE_DESCENT:
+            descent_at = world.t
+            break
+    assert world.stepped_s is not None and held_until is not None and descent_at is not None
+    assert descent_at - held_until >= rf.CENTRED_S - 0.06  # a whole second centred, watched, after the hold
+
+
 def test_a_track_that_went_while_held_is_as_old_as_the_hold_and_is_not_flown_on_after_it():
     flight, world = stepped(rf.CENTRE)
     lost_at = held_until = None

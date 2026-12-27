@@ -114,9 +114,14 @@ class StepFollower:
         return None if self._previous is None else self._previous[0]
 
     def stand_by(self) -> None:
-        """Not flying: nothing is followed, and the next pose is not paired with one from before."""
-        if not self._following:
-            self._previous = None
+        """Not flying: nothing is followed or held for, and the next pose is not paired with one from before.
+
+        A step being followed when the vehicle disarms (in the last moments of a landing) is followed no further: on
+        the ground there is nothing to hold, and a mission held there would never see that it has landed.
+        """
+        self._previous = None
+        if self._following:
+            self._following, self._settled_ns = False, None
 
     def lose(self, why: str) -> None:
         """The frame can no longer be followed. The first reason stands, and so does the shift followed until then."""

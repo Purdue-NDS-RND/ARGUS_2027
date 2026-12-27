@@ -499,9 +499,12 @@ class RecoveryFlight:
                 r = replace(r, e=None, n=None, up=None, yaw_rad=None)  # a frame that keeps stepping: no position, from here on
             if not r.step.hold or r.e is None:
                 if self._holding_step:
-                    # A hold has just ended: the clock moves on by HOLD_GAP_S, so that every rule sees a break in its watching.
+                    # A hold has just ended: the clock moves on by HOLD_GAP_S, so that every rule that looks for a break in
+                    # its watching sees one. The two that do not look (the second centred over the handle before the
+                    # cone, and the second of fixes agreeing on a place for homing) begin again.
                     self.held_s -= HOLD_GAP_S
                     now += HOLD_GAP_S
+                    self._centred_since_s = self._homing_candidate = None
                 self._holding_step = self._hold_velocity = False
         if self._started_s is None:
             self._started_s = self._state_since_s = now
