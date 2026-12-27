@@ -17,7 +17,11 @@ POS is the position the vehicle flies on: EKF3's on `--estimator ekf3`, the
 simulator's own on the default (where every distance here is 0). "Descent" is
 the time the mission spent in CONE_DESCENT, every stay added together; "set
 down" is the SET_DOWN_S before the bucket was let go. A jump is "during" the
-fault, "as it ended" (within AS_IT_ENDED_S of the end) or "after".
+fault, "as it ended" (within AS_IT_ENDED_S of the end) or "after". Beside a
+jump is how far the vehicle itself (SIM) went from where it was at the jump in
+the RESPONSE_S after it, and in the RESPONSE_S before it for comparison, and
+when ArduPilot said "EKF3 lane switch" between the fault's start and the
+settling time after its end (ekf_log.SETTLE_S), in seconds from the start.
 
 The dataflash log's clock is set against the sim's by the first GPS change
 (the time gps_events.json gives it, which is once the flight controller has
@@ -42,10 +46,14 @@ sys.path.insert(0, str(SIM_DIR))
 
 import ekf_log  # noqa: E402
 
+dataflash_params = ekf_log.dataflash_params  # the log reader in tools/, as ekf_log has it
+
 STATE_LINE = re.compile(r"\[(\d+\.\d+)\] \[mission_executor\]: \[(\w+)\] State: (\w+) -> (\w+)")
 DESCENT, LOST = "CONE_DESCENT", "LOST_TARGET"
 SET_DOWN_S = 1.0  # "at the set-down": this long, up to the moment the bucket was let go
 AS_IT_ENDED_S = 0.5  # a jump within this of the fault's end came as it ended
+LANE_SWITCH = "EKF3 lane switch"
+RESPONSE_S = 3.0  # how long after a jump the vehicle's own movement is looked at
 CLOCK_DRIFT_S = 0.5  # the log's clock against the sim's, at the last GPS change against the first: more than this is said
 
 
@@ -137,6 +145,25 @@ def _distance(errors: List[Tuple[float, float, float]], windows: List[Tuple[floa
     return {"samples": len(found), "median_m": ekf_log._percentile(found, 0.5), "p95_m": ekf_log._percentile(found, 0.95), "max_m": max(found)}
 
 
+def vehicle_moved(truth: List[Tuple[float, float, float]], at_s: float) -> Tuple[Optional[float], Optional[float]]:
+    """How far the vehicle really went from where it was at `at_s` (dataflash seconds): (in the RESPONSE_S after, in the RESPONSE_S before), metres."""
+    if not truth:
+        return None, None
+    _, latitude, longitude = min(truth, key=lambda sample: abs(sample[0] - at_s))
+    east_scale = ekf_log.METRES_PER_DEGREE * math.cos(math.radians(latitude))
+
+    def furthest(start: float, end: float) -> Optional[float]:
+        found = [math.hypot((lat - latitude) * ekf_log.METRES_PER_DEGREE, (lng - longitude) * east_scale) for t, lat, lng in truth if start <= t <= end]
+        return max(found) if found else None
+
+    return furthest(at_s, at_s + RESPONSE_S), furthest(at_s - RESPONSE_S, at_s)
+
+
+def lane_switches(path: Path) -> List[float]:
+    """When ArduPilot said "EKF3 lane switch", in dataflash seconds."""
+    return [float(row.get("TimeUS", 0)) * 1.0e-6 for _name, row in dataflash_params.messages(path, ("MSG",)) if LANE_SWITCH in dataflash_params._text(row.get("Message", b""))]
+
+
 def failed_checks(result: dict) -> List[str]:
     """Every side check of a run's result.json that failed, with what it said, and any failsafe or fence breach."""
     found = []
@@ -219,9 +246,11 @@ def flight_row(run_dir: Path, logs_dir: Path = ekf_log.SITL_LOGS) -> dict:
     if released is not None:
         at_release = _distance(errors, [(released + ahead - SET_DOWN_S, released + ahead)])
         row["set_down_m"] = None if at_release is None else at_release["median_m"]
+    switched = lane_switches(Path(logs_dir) / names[-1])
     for fault in ekf_log.glitches(log):
         start, length = fault["t_start"], fault["t_end"] - fault["t_start"]
         jump = fault["jump_after_s"]
+        moved_after, moved_before = (None, None) if jump is None else vehicle_moved(log.truth, start + jump)
         row["faults"].append(
             {
                 "began_sim_s": start - ahead,
@@ -235,6 +264,9 @@ def flight_row(run_dir: Path, logs_dir: Path = ekf_log.SITL_LOGS) -> dict:
                 "moved_after_m": fault["moved_after_m"],
                 "state_when_it_began": state_at(changes, start - ahead),
                 "state_at_the_jump": None if jump is None else state_at(changes, start - ahead + jump),
+                "lane_switches_s": [at - start for at in switched if start <= at <= fault["t_end"] + ekf_log.SETTLE_S],
+                "vehicle_moved_after_jump_m": moved_after,
+                "vehicle_moved_before_jump_m": moved_before,
                 "ekf3_own_verdict": fault["ekf3"]["verdict"],
             }
         )
@@ -256,9 +288,10 @@ def _m(value, digits: int = 2) -> str:
 
 def fault_text(fault: dict) -> str:
     began = f"in {fault['state_when_it_began'] or 'no state'}"
+    lanes = "; ".join(f"EKF3 switched lanes {at:.1f} s after it began" for at in fault["lane_switches_s"]) or "no lane switch"
     if fault["verdict"] == "jumped":
-        return f"{began}: jumped {_m(fault['largest_step_m'])} m {fault['when']} ({_m(fault['jump_after_s'], 1)} s after it began, in {fault['state_at_the_jump'] or 'no state'}), off for {_m(fault['off_for_s'], 1)} s"
-    return f"{began}: {fault['verdict']}, moved {_m(fault['moved_during_m'])} m during it and {_m(fault['moved_after_m'])} m after"
+        return f"{began}: jumped {_m(fault['largest_step_m'])} m {fault['when']} ({_m(fault['jump_after_s'], 1)} s after it began, in {fault['state_at_the_jump'] or 'no state'}), off for {_m(fault['off_for_s'], 1)} s; the vehicle itself moved {_m(fault['vehicle_moved_after_jump_m'])} m in the {RESPONSE_S:g} s after ({_m(fault['vehicle_moved_before_jump_m'])} m in the {RESPONSE_S:g} s before); {lanes}"
+    return f"{began}: {fault['verdict']}, moved {_m(fault['moved_during_m'])} m during it and {_m(fault['moved_after_m'])} m after; {lanes}"
 
 
 HEADER_END = " Not read |"
