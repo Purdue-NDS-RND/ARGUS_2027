@@ -1,0 +1,42 @@
+# The time trial's AUTO with the vehicle in LOITER when the upload is answered, and GUIDED given back (PLT-13;
+# the fix of pull request 22 to time_trial_auto). As time_trial/auto_upload_loiter, but 4 s after the LOITER, with
+# the vehicle on its way down, the pilot gives it back: GUIDED. The mission must not ask for AUTO in LOITER, and with GUIDED back the
+# trial goes on: the route is flown in GUIDED, the fallback, and the sequence ends with its return.
+# The mark is in the flight's MAVLink log, not here: no request for AUTO while the flight controller's mode is
+# anything but GUIDED (sim/safety_marks.py mode <run folder> <the log>, run before the next flight replaces the log).
+# The judge scores the circuit as flown. Flown with --variants on. Not in the nightly suite.
+# The switch is timed from the climb, not from arming. The takeoff mission ends, and the trial begins, as the
+# vehicle passes 13.7 m (0.9 of its 15.24 m), still climbing at 1.7 m/s; the upload is asked for and answered
+# within a quarter of a second of that (the log of an undisturbed time_trial/circuit_auto). Lift-off comes 6.3 to
+# 7.5 s after arming, so no time counted from arming falls there. The switch is thrown when the raw GPS fix shows
+# a climb of 13.4 m: the vehicle coasts up past 13.7 m in the new mode.
+description: The time trial's AUTO upload answered with the vehicle in LOITER, then GUIDED again - AUTO must not be asked for, and the trial goes on in GUIDED.
+mission: time_trial
+site: apollo_xi
+seed: 1
+timeout_s: 900
+sequence: circuit_time_trial_live.yaml
+params: mission_params.yaml
+flags:
+  time_trial_auto: true
+waypoints:
+  mission: circuit_time_trial
+  points:
+    - {name: wp1, east_m: 40.0, north_m: 20.0, height_m: 15.24}
+    - {name: wp2, east_m: 100.0, north_m: 40.0, height_m: 30.0}
+    - {name: wp3, east_m: 110.0, north_m: 120.0, height_m: 30.0}
+    - {name: wp4, east_m: 30.0, north_m: 150.0, height_m: 15.24}
+    - {name: wp5, east_m: -60.0, north_m: 140.0, height_m: 30.0}
+    - {name: wp6, east_m: -110.0, north_m: 60.0, height_m: 30.0}
+    - {name: wp7, east_m: -50.0, north_m: -20.0, height_m: 15.24}
+wind: {level: calm}
+gps_events:
+  - {at_s: 0.0, after_climb_m: 13.4, kind: mode, mode: LOITER}   # the safety pilot's switch
+  - {at_s: 4.0, after_climb_m: 13.4, kind: mode, mode: GUIDED}   # and the vehicle given back, four seconds later
+expect_log:
+  - "The mode is LOITER, not GUIDED, now that the upload is over: AUTO is not asked for"
+  - "AUTO not flown (the mode is GUIDED again): the rest of the route in GUIDED"
+  - "7 of 7 waypoints reached"
+forbid_log:
+  - "Route: AUTO_UPLOAD -> AUTO_MODE"
+  - "Route: AUTO_PAUSED -> AUTO_FLY"

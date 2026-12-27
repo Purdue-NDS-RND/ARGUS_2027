@@ -1,0 +1,42 @@
+# The time trial's AUTO with the vehicle in RTL when the upload is answered (PLT-13; the fix of pull request 22
+# to time_trial_auto). The flight of time_trial/circuit_auto, and sim/inject.py changes the mode to RTL, as a
+# failsafe or the safety pilot would, just as the trial begins. Before the fix the mission asked for AUTO when
+# the upload was answered, whatever the mode was, and so took the vehicle out of the return. Now AUTO is asked
+# for only from GUIDED: the mission says so, commands nothing, and the return lands the vehicle at home.
+# The mark is in the flight's MAVLink log, not here: no request for AUTO while the flight controller's mode is
+# anything but GUIDED (sim/safety_marks.py mode <run folder> <the log>, run before the next flight replaces the log).
+# No waypoint is flown, so the judge scores nothing: the flight counts by its log and by ending down and disarmed.
+# Flown with --variants on. Not in the nightly suite.
+# The switch is timed from the climb, not from arming. The takeoff mission ends, and the trial begins, as the
+# vehicle passes 13.7 m (0.9 of its 15.24 m), still climbing at 1.7 m/s; the upload is asked for and answered
+# within a quarter of a second of that (the log of an undisturbed time_trial/circuit_auto). Lift-off comes 6.3 to
+# 7.5 s after arming, so no time counted from arming falls there. The switch is thrown when the raw GPS fix shows
+# a climb of 13.4 m: the vehicle coasts up past 13.7 m in the new mode.
+description: The time trial's AUTO upload answered with the vehicle in RTL - AUTO must not be asked for, and the return lands it.
+mission: time_trial
+site: apollo_xi
+seed: 1
+timeout_s: 900
+sequence: circuit_time_trial_live.yaml
+params: mission_params.yaml
+flags:
+  time_trial_auto: true
+waypoints:
+  mission: circuit_time_trial
+  points:
+    - {name: wp1, east_m: 40.0, north_m: 20.0, height_m: 15.24}
+    - {name: wp2, east_m: 100.0, north_m: 40.0, height_m: 30.0}
+    - {name: wp3, east_m: 110.0, north_m: 120.0, height_m: 30.0}
+    - {name: wp4, east_m: 30.0, north_m: 150.0, height_m: 15.24}
+    - {name: wp5, east_m: -60.0, north_m: 140.0, height_m: 30.0}
+    - {name: wp6, east_m: -110.0, north_m: 60.0, height_m: 30.0}
+    - {name: wp7, east_m: -50.0, north_m: -20.0, height_m: 15.24}
+wind: {level: calm}
+gps_events:
+  - {at_s: 0.0, after_climb_m: 13.4, kind: mode, mode: RTL}   # a failsafe's return, or the pilot's
+expect_log:
+  - "The mode is RTL, not GUIDED, now that the upload is over: AUTO is not asked for"
+forbid_log:
+  - "Route: AUTO_UPLOAD -> AUTO_MODE"
+  - "Route: AUTO_PAUSED -> AUTO_FLY"
+  - "AUTO not flown"
