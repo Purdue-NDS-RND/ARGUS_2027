@@ -1,6 +1,7 @@
 """One row per recovery flight, from its run folder and its dataflash log (sim/recovery_ekf.py), on a flight built here."""
 
 import json
+import struct
 import sys
 from pathlib import Path
 
@@ -36,7 +37,19 @@ def estimate_error(sim_s):
     return 0.2 if 79.0 <= sim_s <= 80.0 else 0.1
 
 
-def flight_folder(tmp_path, states=None, released=True, estimator="ekf3", side_check=None, flow_type=5.0, glitch=True, log_rate=1.0):
+def message_at(log_s, text):
+    """One of ArduPilot's own lines (MSG) in the dataflash log."""
+    return log_test.HEAD + bytes([91]) + struct.pack("<Q64s", int(log_s * 1e6), text.encode())
+
+
+def true_north(sim_s, kicked):
+    """Where the vehicle really is, metres north: still, or (kicked) 1.4 m out and back in the 4 s after the jump at 60 s."""
+    if not kicked or not 60.0 <= sim_s <= 64.0:
+        return 0.0
+    return 1.4 * (1.0 - abs(sim_s - 62.0) / 2.0)
+
+
+def flight_folder(tmp_path, states=None, released=True, estimator="ekf3", side_check=None, flow_type=5.0, glitch=True, log_rate=1.0, kicked=False, lane_switch_s=(50.1,)):
     run = tmp_path / "suite" / "runs" / "recovery-gate_pickup-s3-on"
     run.mkdir(parents=True)
     logs = tmp_path / "logs"
@@ -45,11 +58,13 @@ def flight_folder(tmp_path, states=None, released=True, estimator="ekf3", side_c
         return sim_s * log_rate + LOG_AHEAD_S
 
     events = [log_test.parm_at(log_s(50.0), "SIM_GPS_GLITCH_X", 4.5e-5), log_test.parm_at(log_s(60.0), "SIM_GPS_GLITCH_X", 0.0)] if glitch else []
+    events += [message_at(log_s(at), "EKF3 lane switch 1") for at in lane_switch_s] + [message_at(log_s(20.0), "EKF3 lane switch 0"), message_at(log_s(51.3), "GPS Glitch or Compass error")]
     if flow_type is not None:
         events.append(log_test.parm_at(0.0, "FLOW_TYPE", flow_type))
     for step in range(0, 1000):
         sim_s = step * 0.1
-        events += [log_test.sim(log_s(sim_s), 0.0, 0.0), log_test.pos(log_s(sim_s), estimate_error(sim_s), 0.0)]
+        north = true_north(sim_s, kicked)
+        events += [log_test.sim(log_s(sim_s), north, 0.0), log_test.pos(log_s(sim_s), north + estimate_error(sim_s), 0.0)]
         if step % 5 == 0:
             events.append(log_test.xkfs(log_s(sim_s), 0))
     log_test.write_log(logs / "00000080.BIN", events, ekf_type=3.0 if estimator == "ekf3" else 10.0)
@@ -110,6 +125,25 @@ def test_the_row_says_whether_the_position_jumped_in_the_fault_or_after_it_and_w
     assert abs(fault["largest_step_m"] - 4.9) < 0.01 and abs(fault["off_for_s"] - 0.2) < 0.11
     assert fault["state_when_it_began"] == "CONE_DESCENT" and fault["state_at_the_jump"] == "LIFT"
     assert abs(fault["began_sim_s"] - 50.0) < 0.01
+
+
+def test_the_row_says_how_far_the_vehicle_itself_moved_after_the_jump(tmp_path):
+    still = recovery_ekf.flight_row(*flight_folder(tmp_path / "still"))["faults"][0]
+    assert still["vehicle_moved_after_jump_m"] < 0.02 and still["vehicle_moved_before_jump_m"] < 0.02
+    kicked = recovery_ekf.flight_row(*flight_folder(tmp_path / "kicked", kicked=True))["faults"][0]
+    assert abs(kicked["vehicle_moved_after_jump_m"] - 1.4) < 0.03 and kicked["vehicle_moved_before_jump_m"] < 0.02
+    assert "the vehicle itself moved 1.4" in recovery_ekf.fault_text(kicked)
+
+
+def test_the_row_says_when_ekf3_switched_lanes_in_the_fault(tmp_path):
+    """A lane switch as the fault begins, one as the rejected fix times out, or none: the three behave differently."""
+    early = recovery_ekf.flight_row(*flight_folder(tmp_path / "early"))["faults"][0]
+    assert [round(at, 1) for at in early["lane_switches_s"]] == [0.1]  # the one at 20 s was before the fault
+    assert "EKF3 switched lanes 0.1 s after it began" in recovery_ekf.fault_text(early)
+    late = recovery_ekf.flight_row(*flight_folder(tmp_path / "late", lane_switch_s=(59.9,)))["faults"][0]
+    assert [round(at, 1) for at in late["lane_switches_s"]] == [9.9] and "switched lanes 9.9 s after" in recovery_ekf.fault_text(late)
+    none = recovery_ekf.flight_row(*flight_folder(tmp_path / "none", lane_switch_s=()))["faults"][0]
+    assert none["lane_switches_s"] == [] and "no lane switch" in recovery_ekf.fault_text(none)
 
 
 def test_a_jump_inside_the_fault_and_one_well_after_it_are_told_apart():
