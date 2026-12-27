@@ -1,0 +1,46 @@
+# The recovery's time budget run out with the bucket on the hook (REC-2, REC-7; the fix of pull request 22 to
+# package_recovery). The recovery of recovery/pickup_oracle with a time budget of 55 s: in that flight the gripper
+# closed 34 s after the mission began, the way back ran from 46 to 61 s and the bucket was let go at 79 s, so the
+# budget runs out on the way back. Before the fix the mission failed right after the set-down and the abort's
+# landing came down on the bucket. Now the budget alone does not stop the way back: the bucket is set down by the
+# rule, and the failure that follows the release climbs, moves 2 m to the side and only then fails and lands.
+# The marks are in the simulator's true positions, not here: the vehicle lands at least 1.5 m from the bucket, and
+# the bucket is where it was set down (python3 sim/safety_marks.py recovery <run folder>). The judge scores the
+# bucket at the return point; the mission fails, so its points are not what this flight is for.
+# Not in the nightly suite or a gate: it is flown when the failure's rule changes.
+description: A recovery whose time budget runs out on the way back - the bucket must still be set down, and the failure must climb and move aside before it lands.
+mission: recovery
+site: apollo_xi
+seed: 1
+timeout_s: 600
+sequence: sim_package_recovery.yaml
+params: sim_recovery_mission.yaml
+sim_time: true
+sensor_profile: recovery
+truth_poses: true
+flags:
+  use_frame_time_pose: true
+  use_target_estimator: true
+  use_height_estimator: true
+  package_recovery: true
+node_flags:
+  loc_node:
+    loc_node: true
+    sim_oracle_detector: true
+targets:
+  package_recovery: bucket
+bucket: bucket
+objects:
+  - {name: x_mat, kind: x_mat, at: {east_m: 12.0, north_m: 8.0}}
+  - {name: bucket, kind: bucket, mass_kg: 1.0, at: {east_m: 12.0, north_m: 8.0}}
+config:
+  package_recovery:
+    time_budget_s: 55.0
+expect_log:
+  - "State: RETURN -> SET_DOWN"
+  - "State: CLEAR -> RETREAT"
+  - "failed: the time budget of 55 s ran out in CLEAR"
+forbid_log:
+  - "-> CARRYING_FAULT"
+  - "done: the bucket is set down"
+wind: {level: calm}

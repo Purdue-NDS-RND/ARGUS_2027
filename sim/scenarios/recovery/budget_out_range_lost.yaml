@@ -1,0 +1,55 @@
+# The recovery's time budget run out with the bucket on the hook, and the rangefinder lost at the release (REC-2,
+# REC-7; the fix of pull request 22 to package_recovery). The flight of recovery/budget_out_carrying, in which the
+# gripper let the bucket go 92.5 s after arming, the mission began its climb away 5.9 s later and was up and to
+# the side 14 s after the release. Here the rangefinder reads 0.02 of the true range for 20 s from 94.5 s after
+# arming, two seconds after the release: under 0.1 m at any height the vehicle has there, which is below the
+# sensor's range, so the reading is lost. Below CENTRE's height the mission takes no other height. Over the
+# bucket it has just set down it must hold where it is, not fail (a failure's abort is a landing, on the
+# bucket), and when the reading is back it must climb, move 2 m to the side and only then fail and land.
+# The marks are in the simulator's true positions, not here: the vehicle lands at least 1.5 m from the bucket,
+# the bucket is where it was set down, and while the reading is lost the vehicle does not come down
+# (python3 sim/safety_marks.py recovery <run folder>). A reading lost for longer than a retreat may last (40 s)
+# ends in a landing where the vehicle is: that is the fix's stated limit, and it is not flown here.
+# Flown on 2026-12-27 it did not hold, and the flight FAILs on the hold's log line: with the rangefinder lost the
+# height estimator answers with the barometer's height, so the mission has a height, and it climbed in the local
+# frame, moved aside and landed 2.02 m from the bucket while the reading was still lost
+# (docs/results/2026-12-27-safety-fix-flights.md). The line stays: it is what the hold would say.
+# Not in the nightly suite or a gate: it is flown when the failure's rule changes.
+description: A recovery whose time budget runs out on the way back, with the rangefinder lost for 20 s just after the release - it must hold over the bucket, then climb and move aside before it lands.
+mission: recovery
+site: apollo_xi
+seed: 1
+timeout_s: 600
+sequence: sim_package_recovery.yaml
+params: sim_recovery_mission.yaml
+sim_time: true
+sensor_profile: recovery
+truth_poses: true
+flags:
+  use_frame_time_pose: true
+  use_target_estimator: true
+  use_height_estimator: true
+  package_recovery: true
+node_flags:
+  loc_node:
+    loc_node: true
+    sim_oracle_detector: true
+targets:
+  package_recovery: bucket
+bucket: bucket
+objects:
+  - {name: x_mat, kind: x_mat, at: {east_m: 12.0, north_m: 8.0}}
+  - {name: bucket, kind: bucket, mass_kg: 1.0, at: {east_m: 12.0, north_m: 8.0}}
+config:
+  package_recovery:
+    time_budget_s: 55.0
+expect_log:
+  - "State: RETURN -> SET_DOWN"
+  - "no height above the ground: holding"
+  - "failed: the time budget of 55 s ran out in CLEAR"
+forbid_log:
+  - "-> CARRYING_FAULT"
+  - "done: the bucket is set down"
+wind: {level: calm}
+gps_events:
+  - {at_s: 94.5, kind: rangefinder, scale: 0.02, for_s: 20.0}   # the reading lost, two seconds after the release
