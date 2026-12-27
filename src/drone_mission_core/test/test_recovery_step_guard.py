@@ -289,8 +289,8 @@ def test_the_lean_a_hold_keeps_is_the_one_of_the_second_before_the_step_damped_a
         return rf.Readings(now_s=t, e=shift[0], n=shift[1], up=5.0, yaw_rad=1.0, agl_m=5.0, agl_from_rangefinder=True, range_age_s=0.05,
                            step=rf.FrameStep(shift, hold, 1 if hold else 0), lean_en=lean, velocity_en=velocity)  # fmt: skip
 
-    for tick in range(40):  # two seconds of hover: leaning (1.0, -2.0) into a wind for the last second, more before, and one tick at speed
-        flight.update(reading(100.0 + tick * 0.05, False, (0.0, 0.0), (3.0, 3.0) if tick < 18 or tick == 30 else (1.0, -2.0), (9.0, 0.0) if tick == 30 else (0.0, 0.0)))
+    for tick in range(40):  # two seconds of hover: leaning (1.0, -2.0) into a wind for the last second, more before
+        flight.update(reading(100.0 + tick * 0.05, False, (0.0, 0.0), (3.0, 3.0) if tick < 18 else (1.0, -2.0), (0.1, 0.0)))
     command = flight.update(reading(102.0, True, (0.0, 5.0), (0.2, 0.1), (0.0, 0.0)))  # the step: whatever the lean reads on this tick
     assert command.lean == pytest.approx((1.0, -2.0), abs=0.11)
     command = flight.update(reading(102.05, True, (0.0, 5.6), (0.0, 0.0), (0.4, -0.2)))  # drifting: damped against it
@@ -304,6 +304,14 @@ def test_the_lean_a_hold_keeps_is_the_one_of_the_second_before_the_step_damped_a
         flight.update(reading(100.0 + tick * 0.05, False, (0.0, 0.0), (2.5, 0.0), (4.0, 0.0)))
     command = flight.update(reading(102.0, True, (0.0, 5.0), (2.5, 0.0), (4.0, 0.0)))
     assert command.lean == pytest.approx((-9.80665 * math.tan(math.radians(rf.STEP_LEAN_MAX_DEG)), 0.0), abs=1.0e-6)  # braking, at the bound
+    # A step that comes as the vehicle speeds up or brakes (one tick of the second before it 0.6 m/s from the rest, or over
+    # 1.5 m/s): the lean of that second is not the lean of standing still. It is not kept, and the hold is level.
+    for unsteady in ((0.6, 0.0), (9.0, 0.0)):
+        flight = rf.RecoveryFlight(flight_tests.plan(position_step_guard=True))
+        for tick in range(40):
+            flight.update(reading(100.0 + tick * 0.05, False, (0.0, 0.0), (1.0, -2.0), unsteady if tick == 30 else (0.0, 0.0)))
+        command = flight.update(reading(102.0, True, (0.0, 5.0), (0.2, 0.1), (0.0, 0.0)))
+        assert command.lean == pytest.approx((0.0, 0.0), abs=1.0e-9)
 
 
 def test_a_states_time_limit_does_not_run_out_for_the_time_held_and_the_budget_still_does():

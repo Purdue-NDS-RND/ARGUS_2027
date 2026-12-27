@@ -166,10 +166,15 @@ class Guided:
 class GuardedHold:
     """The mission's side as it is: the flight held in CHECKS (a hover on its commanded point) with the guard on."""
 
-    def __init__(self):
+    def __init__(self, goal=None, goal_from_s=0.0):
         self.flight = rf.RecoveryFlight(flight_tests.plan(position_step_guard=True))
+        self.goal, self.goal_from_s, self.stepped = goal, goal_from_s, False  # with a goal the vehicle hovers, then sets off for it as in TRANSIT, until the first step
 
     def command(self, t, reported, velocity, lean, state):
+        self.stepped = self.stepped or state.hold or bool(state.steps)
+        if self.goal is not None and not self.stepped:
+            self.flight.update(rf.Readings(now_s=t, e=reported[0], n=reported[1], up=5.0, yaw_rad=math.pi / 2.0, agl_m=5.0, agl_from_rangefinder=True, range_age_s=0.05, mode="GUIDED", step=rf.FrameStep(state.shift, False, state.steps), lean_en=lean, velocity_en=velocity))  # fmt: skip
+            return (POS, self.goal if t >= self.goal_from_s else (0.0, 0.0))
         if reported is None:  # (the mission's thin side: no position)
             reading = rf.Readings(now_s=t, agl_m=5.0, mode="GUIDED", step=rf.FrameStep(state.shift, False, state.steps))
             command = self.flight.update(reading)
@@ -281,6 +286,24 @@ def test_the_hold_stands_still_through_every_shape_of_step_in_calm_and_in_wind_w
     assert top_speed <= 0.5 and top_lean <= rf.STEP_LEAN_MAX_DEG + 0.5
     assert math.hypot(*end) <= 0.45  # and 7 s after the step it is still there: the position controller was given back, and holds
     assert model.submode == POS and model.inits <= 2  # given back once (twice for a step and a step back): no train of restarts
+
+
+@pytest.mark.parametrize("shape", [shape_a, shape_c])
+def test_a_step_met_while_speeding_up_is_braked_and_the_lean_of_speeding_up_is_not_kept(shape):
+    """The flight of 27 December with the step in TRANSIT (log 126): 4.4 m/s and still speeding up when the frame
+    stepped, having set off 3 s before and slowly at first. The hold kept the lean of the second before, which was the lean of speeding up, and the damping met it at
+    2.2 m/s: the vehicle flew on at that for the 2.5 s of the hold, level, 8.4 m in 3 s. A lean is kept only if the
+    vehicle was slow and steady on every tick of that second. It is braked, as hard as the lean's bound lets."""
+    def setting_off():  # hovering, and off for a point 60 m north one second before the step
+        return GuardedHold(goal=(0.0, 60.0), goal_from_s=STEP_S - 1.0)
+
+    speed_at_step = math.hypot(*fly(setting_off(), shape, seconds=STEP_S)[4].v)
+    assert speed_at_step >= 1.5  # (it is under way, and speeding up: the second before the step has ticks of standing and ticks of leaning into it)
+    moved, _, top_lean, _, model = fly(setting_off(), shape, seconds=STEP_S + 2.5)
+    assert math.hypot(*model.v) <= 0.5  # (2.2 m/s in the flight)
+    most = 9.80665 * math.tan(math.radians(rf.STEP_LEAN_MAX_DEG))
+    assert moved <= speed_at_step**2 / (2.0 * most) + speed_at_step / rf.STEP_DAMPING_PER_S + 1.0  # the way a stop takes, and no coasting
+    assert top_lean <= rf.STEP_LEAN_MAX_DEG + 6.0  # (the lean it had when the step came is the model's own)
 
 
 def test_the_position_controller_is_given_back_once_with_the_vehicle_near_still_and_the_lean_is_bounded_in_size_and_time():

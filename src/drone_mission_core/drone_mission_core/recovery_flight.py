@@ -174,7 +174,8 @@ LEG_SLACK_S = 30.0
 STEP_HOLD_LIMIT_S = 60.0  # held for steps of the local frame this long in all: a frame that keeps stepping is not one to fly in, and it is no position
 STEP_MOVING_M = 0.05  # the frame moved more than this since the last tick: it is moving fast, and the hold leans instead of holding a point (see _hold_for_step)
 STEP_TRIM_S = 1.0  # the lean the hold keeps is the vehicle's own over this long before the step,
-STEP_TRIM_MAX_MPS = 1.5  # from the ticks it was no faster than this; with none, the hold is level
+STEP_TRIM_MAX_MPS = 1.5  # if it was no faster than this on every tick of it
+STEP_TRIM_STEADY_MPS = 0.25  # and its velocity never further than this from its mean over them; otherwise the hold is level (see _standing_lean)
 STEP_DAMPING_PER_S = 1.5  # m/s/s of lean against each m/s of reported velocity while leaning
 STEP_LEAN_MAX_DEG = 20.0  # the most the hold leans, trim and damping together (the flight controller's own limit is 30)
 STEP_LEAN_LIMIT_S = 4.0  # the most a hold leans in all; the slides in the logs move fast for 1.1 s
@@ -303,6 +304,22 @@ class Command:
     reason: str = ""
     stand: bool = False  # with no frame, after a hold's attitude: a zero velocity this tick, so that no attitude is left standing (RecoveryFlight.update)
     lean: Optional[Tuple[float, float]] = None  # with LOCAL, in a hold for a step while the frame is moving fast: no position setpoint this tick, but an attitude that leans for this horizontal acceleration (east, north, m/s/s), with no climb
+
+
+def _standing_lean(ticks) -> Optional[tuple]:
+    """The lean of standing still, from the (lean, velocity) of the ticks before a step; or None, and the hold is level.
+
+    A lean is the lean of standing still (the wind's) only if the vehicle was slow (STEP_TRIM_MAX_MPS) and steady
+    (STEP_TRIM_STEADY_MPS) on every one of those ticks. The lean of speeding up, kept through a hold, flies the vehicle
+    on at the speed where the damping meets it: 2.2 m/s for the 2.5 s of a hold in TRANSIT, in a flight in the sim."""
+    if not ticks:
+        return None
+    count = len(ticks)
+    mean = (sum(velocity[0] for _, velocity in ticks) / count, sum(velocity[1] for _, velocity in ticks) / count)
+    for _, velocity in ticks:
+        if math.hypot(*velocity) > STEP_TRIM_MAX_MPS or math.hypot(velocity[0] - mean[0], velocity[1] - mean[1]) > STEP_TRIM_STEADY_MPS:
+            return None
+    return (sum(lean[0] for lean, _ in ticks) / count, sum(lean[1] for lean, _ in ticks) / count)
 
 
 class RecoveryFlight:
@@ -534,9 +551,8 @@ class RecoveryFlight:
                     self._centred_since_s = self._homing_candidate = None
                 self._holding_step = self._leaning = False
                 self._lean_window = [item for item in self._lean_window if r.now_s - item[0] <= STEP_TRIM_S]
-                if r.lean_en is not None and r.velocity_en is not None and math.hypot(*r.velocity_en) <= STEP_TRIM_MAX_MPS:
-                    # (a lean taken at speed is the lean of flying, not of standing still: it is not kept for a hold)
-                    self._lean_window.append((float(r.now_s), r.lean_en))
+                if r.lean_en is not None and r.velocity_en is not None:
+                    self._lean_window.append((float(r.now_s), r.lean_en, r.velocity_en))
         if self._started_s is None:
             self._started_s = self._state_since_s = now
         last_s = self._last_s
@@ -671,8 +687,8 @@ class RecoveryFlight:
         ten of those a second accelerate the vehicle without limit. That hold was flown on 27 December 2026 and
         crashed the sim vehicle in a slide (docs/results/2026-12-27-position-step-guard.md).
 
-        The lean kept is the mean of the ticks of that second on which the vehicle was no faster than
-        STEP_TRIM_MAX_MPS. With none the attitude is level, and with no velocity it is not damped and is not given
+        The lean kept is the mean of that second's, and only if the vehicle was slow and steady on every tick of it
+        (_standing_lean). If it was not the attitude is level, and with no velocity it is not damped and is not given
         back before its time is spent: any position setpoint while the frame slides is
         chased (1.6 m at 2.3 m/s in the closed-loop model, with the point moved as fast as the mission can move it),
         and a second of level flight is not.
@@ -694,8 +710,7 @@ class RecoveryFlight:
                 self._target_seen_s -= now - last_s
         if not self._holding_step:
             self._holding_step, self._cmd = True, (r.e, r.n, r.up)
-            before = [lean for at_s, lean in self._lean_window if 0.0 <= r.now_s - at_s <= STEP_TRIM_S + 0.25]
-            self._lean_trim = (sum(lean[0] for lean in before) / len(before), sum(lean[1] for lean in before) / len(before)) if before else None
+            self._lean_trim = _standing_lean([item[1:] for item in self._lean_window if 0.0 <= r.now_s - item[0] <= STEP_TRIM_S + 0.25])
             self._leaning, self._lean_used_s, self._frame_still_s = False, 0.0, 0.0
         moving = frame_moved_m > STEP_MOVING_M
         self._frame_still_s = 0.0 if moving else self._frame_still_s + tick_s
