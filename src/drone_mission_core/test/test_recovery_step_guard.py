@@ -254,7 +254,7 @@ def test_a_states_time_limit_does_not_run_out_for_the_time_held_and_the_budget_s
     held = [point for point in world.path if point[5]]
     assert held[-1][0] - held[0][0] > 30.0 and {point[4] for point in held} == {rf.VERIFY_ATTACH}
     assert last.status == rf.SUCCESS and math.hypot(*world.bucket) < 0.4 and rf.CARRYING_FAULT not in flight.transitions
-    assert flight.held_s == pytest.approx(held[-1][0] - held[0][0], abs=0.2)
+    assert flight.held_s == pytest.approx(held[-1][0] - held[0][0], abs=0.35)  # (less the HOLD_GAP_S the clock moves on by)
     # The budget is the mission's whole time, held or not: 30 s held in TRANSIT, of a budget of 20 s.
     flight, world = stepped(rf.TRANSIT, shape=again_and_again, plan=dict(time_budget_s=20.0))
     last = fly(flight, world)
@@ -270,7 +270,7 @@ def test_a_frame_that_never_stops_stepping_is_held_for_a_minute_and_then_is_no_p
     last = fly(flight, world)
     assert rf.CARRYING_FAULT in flight.transitions and last.status == rf.FAILURE and "no position" in last.reason  # the bucket is on: landed with
     assert world.attached and world.modes == [rf.LAND]
-    assert rf.STEP_HOLD_LIMIT_S <= flight.held_s <= rf.STEP_HOLD_LIMIT_S + 0.2
+    assert rf.STEP_HOLD_LIMIT_S - rf.HOLD_GAP_S <= flight.held_s <= rf.STEP_HOLD_LIMIT_S + 0.2
 
 
 @pytest.mark.parametrize("state, ends", [(rf.TRANSIT, "fails"), (rf.CENTRE, "fails"), (rf.CLIMB, "lands with the bucket"), (rf.RETURN, "lands with the bucket")])
@@ -293,11 +293,60 @@ def test_the_flight_controllers_own_landing_is_not_commanded_over_and_the_step_i
     last = fly(flight, world)
     assert world.stepped_s is not None and last.status == rf.FAILURE and "landed with the bucket" in last.reason
     assert all(command.frame is None and command.gripper is None for command in world.held)
+    # A landing that was not taken goes on being asked for through the hold: the vehicle is not left in GUIDED with nothing commanded.
+    flight, world = stepped(rf.CARRYING_FAULT, open_result=4, land_refusals=2)
+    last = fly(flight, world)
+    assert last.status == rf.FAILURE and "landed with the bucket" in last.reason
+    assert sum(command.mode == rf.LAND for command in world.held) >= 1 and not flight.held_s  # asked again while held, on the running clock
+    assert all(command.frame is None and command.gripper is None for command in world.held)
     assert flight.stepped and flight.abort_mode() == rr.ABORT_LAND
     # The landing beside the bucket at the end, likewise.
     flight, world = stepped(rf.LANDING)
     last = fly(flight, world)
     assert world.stepped_s is not None and last.status == rf.SUCCESS and all(command.frame is None for command in world.held)
+
+
+def test_a_set_down_felt_for_a_moment_before_a_hold_is_not_felt_without_a_break_after_it():
+    """The release needs the set-down felt for 0.3 s without a break. Two tenths before a hold and a tick after it are not that."""
+    from drone_mission_core.set_down import MAX_TICK_GAP_S
+
+    assert rf.HOLD_GAP_S > MAX_TICK_GAP_S and rr.SET_DOWN_HOLD_S > 0.2
+    flight, world = stepped(None)
+    low_since = held_until = opened = None
+    for _ in range(20 * 900):
+        if low_since is None and flight.state == rf.SET_DOWN and flight._set_down.phase == rr.SET_DOWN:
+            low_since, world.throttle_override = world.t, flight_tests.EMPTY  # the throttle reads the empty hover's from here on
+        if low_since is not None and world.entered_s is None and world.t - low_since >= 0.2 - 1.0e-6:
+            world.delay_s = 0.0
+            world.step_now()  # ...and after 0.2 s of that, the frame steps
+        command = flight.update(world.readings())
+        if world.stepped_s is not None and held_until is None and not world.state.hold:
+            held_until = world.t
+        if command.gripper == rf.OPEN and opened is None:
+            opened = world.t
+        world.apply(command)
+        if command.status != rf.RUNNING or opened is not None:
+            break
+    assert world.stepped_s is not None and held_until - world.stepped_s >= 1.9 and opened is not None
+    assert opened - held_until >= rr.SET_DOWN_HOLD_S - 0.06  # felt afresh, for the whole 0.3 s, after the hold
+    assert not any(command.gripper for command in world.held)
+
+
+def test_a_track_that_went_while_held_is_as_old_as_the_hold_and_is_not_flown_on_after_it():
+    flight, world = stepped(rf.CENTRE)
+    lost_at = held_until = None
+    for _ in range(20 * 120):
+        if world.stepped_s is not None:
+            world.see_above_agl = 99.0  # nothing is seen from the moment of the step
+        command = flight.update(world.readings())
+        if world.stepped_s is not None and held_until is None and not world.state.hold:
+            held_until = world.t
+        world.apply(command)
+        if flight.state == rf.LOST_TARGET:
+            lost_at = world.t
+            break
+    assert held_until - world.stepped_s >= 1.9 and lost_at is not None
+    assert lost_at - held_until <= 0.11  # at once: the track is two seconds old, over the 1.5 s it may be flown on
 
 
 def test_a_step_before_the_gripper_ever_closed_makes_the_abort_a_landing_for_good():

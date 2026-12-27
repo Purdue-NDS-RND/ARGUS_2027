@@ -205,6 +205,13 @@ class EstimatorFeed:
         self._resets.append((int(after_ns) - 1 if before_ns is None else int(before_ns), int(after_ns), step))
         self._count("position shifts followed")
 
+    def steps_lost(self) -> None:
+        """The position step guard has given the frame up: from here the feed looks for resets itself again, by its own pair rule."""
+        if self._steps_followed:
+            self._steps_followed = False
+            self._reset_detector = PositionResetDetector()
+            self._count("position step guard lost: back to the pair rule")
+
     def add_pose(self, stamp_ns: int, position: Sequence[float]) -> None:
         """Every pose from the flight controller, in order, to catch a position reset."""
         if self._steps_followed:
@@ -416,7 +423,7 @@ def attach_target_estimator(node: Any, specs: Iterable[Any], pose_buffer: Any, g
     """An EstimatorFeed running inside `node`, or None when the flag is off.
 
     `step_guard` is the executor's position step guard, when the flag position_step_guard is on: the tracks then
-    move by the shifts it follows, and the feed makes no subscription to the pose of its own.
+    move by the shifts it follows, and the feed's own pair rule is used only once the guard has given the frame up.
     """
     specs = list(specs)
     if not any(get_feature_flag(spec.features, ESTIMATOR_FLAG) for spec in specs):
@@ -490,6 +497,8 @@ def attach_target_estimator(node: Any, specs: Iterable[Any], pose_buffer: Any, g
             logger.error(f"Estimator: a frame could not be handled and was dropped ({feed.last_fault})", throttle_duration_sec=5.0)
 
     def take_pose(message: Any) -> None:
+        if step_guard is not None and step_guard.state(now_ns()).lost:
+            feed.steps_lost()  # (whatever flies after a mission that lost the frame still has a rule for a reset: today's)
         position = message.pose.position
         feed.add_pose(_stamp_ns(message.header.stamp), (position.x, position.y, position.z))
 
@@ -519,9 +528,8 @@ def attach_target_estimator(node: Any, specs: Iterable[Any], pose_buffer: Any, g
         )
     if step_guard is not None:
         feed.follow_steps(step_guard)
-    else:
-        # After the pose history's own subscription, so the history already holds the pose this callback is given.
-        node.create_subscription(PoseStamped, POSE_TOPIC, on_pose, qos_profile_sensor_data)
+    # After the pose history's own subscription, so the history already holds the pose this callback is given.
+    node.create_subscription(PoseStamped, POSE_TOPIC, on_pose, qos_profile_sensor_data)
     publisher = node.create_publisher(vision_messages.Detection3DArray, TARGETS_TOPIC, 10)
 
     def publish_tracks() -> None:

@@ -30,6 +30,9 @@ history, and tells its listeners (the target estimator's tracks) each shift
 as it is followed, so that the tracks and the mission move by one and the
 same shift. `attach_position_step` is the thin ROS side: one subscription.
 
+Nothing is followed before the vehicle is armed: on the ground the estimator
+may still be finding its place, and a step then is a correction.
+
 A step that cannot be followed is said, once and for good (`StepState.lost`):
 no velocity to hold it against, a gap in the poses across it, a net shift
 over MAX_NET_SHIFT_M, a frame still stepping about FOLLOW_LIMIT_S after it began,
@@ -62,6 +65,7 @@ FOLLOW_LIMIT_S = 6.0  # a frame not at rest this long after its step began is fo
 GAP_ACCEL_MPS2 = 4.0  # across a gap in the poses, what the vehicle may have done that the velocities at its ends do not show
 NO_VELOCITY_SPEED_MPS = 10.0  # with no velocity at all, a pair is a step when it is START_M further apart than this speed would take the vehicle
 CLOCK_STEP_SAMPLES = 3  # this many poses in a row from well before the newest: the clock stepped back (as the pose history's)
+STAMP_AHEAD_S = 1.0  # a pose's stamp may be this far ahead of the clock the hold is asked with and still count as just now
 
 Pair = Tuple[float, float]
 
@@ -109,6 +113,11 @@ class StepFollower:
         """The stamp of the pose last taken, or None before the first."""
         return None if self._previous is None else self._previous[0]
 
+    def stand_by(self) -> None:
+        """Not flying: nothing is followed, and the next pose is not paired with one from before."""
+        if not self._following:
+            self._previous = None
+
     def lose(self, why: str) -> None:
         """The frame can no longer be followed. The first reason stands, and so does the shift followed until then."""
         if not self._lost:
@@ -118,7 +127,8 @@ class StepFollower:
     def state(self, now_ns: int) -> StepState:
         hold = False
         if not self._lost:
-            hold = self._following or (self._settled_ns is not None and 0 <= int(now_ns) - self._settled_ns < int(HOLD_AFTER_S * 1.0e9))
+            # (the pose that settled it may be stamped a little ahead of the clock asked with: that is still within the second)
+            hold = self._following or (self._settled_ns is not None and -int(STAMP_AHEAD_S * 1.0e9) <= int(now_ns) - self._settled_ns < int(HOLD_AFTER_S * 1.0e9))
         return StepState(self._total, self._following, hold, self._steps, self._lost)
 
     def add(self, stamp_ns: int, position: Sequence[float], velocity: Optional[Sequence[float]]) -> Optional[Pair]:
@@ -210,9 +220,12 @@ Listener = Callable[[int, int, Pair], None]
 class PositionStepGuard:
     """The follower as the executor holds it: fed from the pose history, heard by whatever keeps places in the local frame."""
 
-    def __init__(self, velocity_at: Callable[[int], Optional[Sequence[float]]]) -> None:
+    def __init__(self, velocity_at: Callable[[int], Optional[Sequence[float]]], flying: Optional[Callable[[], bool]] = None) -> None:
         self.follower = StepFollower()
         self._velocity_at = velocity_at
+        # Whether the vehicle is armed, when the executor can say: before it is, the estimator may still be finding its
+        # place (an origin set, a first fix taken), and a step then is a correction, not something to hold against.
+        self._flying = flying
         self._listeners: List[Listener] = []
 
     def listen(self, listener: Listener) -> None:
@@ -222,6 +235,9 @@ class PositionStepGuard:
     def on_pose(self, stamp_ns: int, position: Sequence[float]) -> None:
         """Every pose from the flight controller. A pose already given (the same stamp) is not counted twice."""
         stamp_ns = int(stamp_ns)
+        if self._flying is not None and not self._flying():
+            self.follower.stand_by()
+            return
         before_ns = self.follower.last_stamp_ns
         velocity = None
         if before_ns is not None and stamp_ns > before_ns:
@@ -258,7 +274,10 @@ def attach_position_step(node: Any, specs: Iterable[Any], pose_buffer: Any) -> O
 
     from .frame_time import POSE_TOPIC
 
-    guard = PositionStepGuard(pose_buffer.velocity_at)
+    def armed() -> bool:
+        return bool(getattr(getattr(node, "_mavros_state", None), "armed", False))
+
+    guard = PositionStepGuard(pose_buffer.velocity_at, armed)
     logger = node.get_logger()
 
     def on_pose(message: Any) -> None:
@@ -271,7 +290,7 @@ def attach_position_step(node: Any, specs: Iterable[Any], pose_buffer: Any) -> O
 
     # After the pose history's own subscription, so the history already holds the pose this callback is given.
     node.create_subscription(PoseStamped, POSE_TOPIC, on_pose, qos_profile_sensor_data)
-    logger.info(f"Position step guard on ({FLAG}): a step of {START_M:g} m or more in {POSE_TOPIC} that the velocity does not explain is followed")
+    logger.info(f"Position step guard on ({FLAG}): while armed, a step of {START_M:g} m or more in {POSE_TOPIC} that the velocity does not explain is followed")
     return guard
 
 

@@ -140,6 +140,34 @@ def test_following_lasts_until_the_frame_has_kept_to_one_place_for_a_second_and_
     assert follower.last_step.shift == pytest.approx((0.0, 10.0), abs=0.02) and follower.last_step.settled_ns is not None
 
 
+def test_the_second_after_a_step_holds_for_a_pose_stamped_a_little_ahead_of_the_clock_it_is_asked_with():
+    follower, history = follow(poses(30.0, 8.0, shape_a))
+    settled_ns = follower.last_step.settled_ns
+    assert follower.state(settled_ns - S // 20).hold and follower.state(settled_ns).hold  # asked 50 ms "before" the pose that settled it
+    assert follower.state(settled_ns + int(0.9 * S)).hold and not follower.state(settled_ns + int(1.1 * S)).hold
+
+
+def test_nothing_is_followed_before_the_vehicle_is_armed_and_the_first_pose_after_is_paired_with_none_before():
+    from drone_mission_core.pose_buffer import PoseBuffer
+
+    buffer, armed = PoseBuffer(), [False]
+    guard = ps.PositionStepGuard(buffer.velocity_at, lambda: armed[0])
+    for stamp_ns, position, velocity in poses(30.0, 8.0, shape_a):  # on the ground: the estimator's place moves 10 m at 2 s
+        armed[0] = stamp_ns >= 4 * S
+        buffer.add_pose(stamp_ns, (position[0], position[1], 0.0), (0.0, 0.0, 0.0, 1.0))
+        buffer.add_velocity(stamp_ns, (velocity[0], velocity[1], 0.0))
+        guard.on_pose(stamp_ns, position)
+    assert guard.state(8 * S) == ps.StepState()  # nothing followed, nothing held for, nothing lost
+    # Armed, the same step is followed.
+    buffer = PoseBuffer()
+    guard = ps.PositionStepGuard(buffer.velocity_at, lambda: True)
+    for stamp_ns, position, velocity in poses(30.0, 8.0, shape_a):
+        buffer.add_pose(stamp_ns, (position[0], position[1], 0.0), (0.0, 0.0, 0.0, 1.0))
+        buffer.add_velocity(stamp_ns, (velocity[0], velocity[1], 0.0))
+        guard.on_pose(stamp_ns, position)
+    assert guard.state(8 * S).shift == pytest.approx((0.0, 10.0), abs=0.02)
+
+
 def test_a_hard_manoeuvre_and_a_gust_are_not_steps():
     def manoeuvre(t):  # 6 m/s^2 back and forth, to 9 m/s: harder than the vehicle flies
         return (9.0 * math.sin(0.66 * t), 9.0 * math.cos(0.66 * t))

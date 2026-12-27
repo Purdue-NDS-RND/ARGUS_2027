@@ -173,6 +173,7 @@ LEG_SLACK_S = 30.0
 # The position step guard (flag position_step_guard).
 STEP_HOLD_LIMIT_S = 60.0  # held for steps of the local frame this long in all: a frame that keeps stepping is not one to fly in, and it is no position
 REANCHOR_M = 0.05  # the frame moved more than this since the last tick: the hold's setpoint changes kind (see _hold_for_step)
+HOLD_GAP_S = 0.25  # the mission's clock moves on this much over each hold: more than the gap a rule takes for unbroken watching (set_down.MAX_TICK_GAP_S), so nothing that must be seen without a break is counted across a hold
 
 
 @dataclass(frozen=True)
@@ -355,6 +356,7 @@ class RecoveryFlight:
         self._shift = (0.0, 0.0)  # how far everything held in the local frame has been moved
         self._holding_step = False
         self._hold_velocity = False  # the kind of the hold's last setpoint
+        self._frame_given_up = False  # held STEP_HOLD_LIMIT_S in all: no position for the rest of the mission
 
     # --- small helpers -----------------------------------------------------------------
 
@@ -492,9 +494,14 @@ class RecoveryFlight:
             now -= self.held_s  # the mission's clock: it stood still through every hold for a step
         if guarded:
             frame_moved_m = self._follow_frame(r.step)
-            if self.held_s >= STEP_HOLD_LIMIT_S:
-                r = replace(r, e=None, n=None, up=None, yaw_rad=None)  # a frame that keeps stepping: no position
+            self._frame_given_up = self._frame_given_up or self.held_s >= STEP_HOLD_LIMIT_S
+            if self._frame_given_up:
+                r = replace(r, e=None, n=None, up=None, yaw_rad=None)  # a frame that keeps stepping: no position, from here on
             if not r.step.hold or r.e is None:
+                if self._holding_step:
+                    # A hold has just ended: the clock moves on by HOLD_GAP_S, so that every rule sees a break in its watching.
+                    self.held_s -= HOLD_GAP_S
+                    now += HOLD_GAP_S
                 self._holding_step = self._hold_velocity = False
         if self._started_s is None:
             self._started_s = self._state_since_s = now
@@ -617,14 +624,20 @@ class RecoveryFlight:
         with no reset reported (its controller's own target, shaped at the vehicle's speed and acceleration, is
         left behind by such a slide). With the frame at rest the setpoint is the point.
 
-        The flight controller's own landing is not commanded over: there nothing is sent.
+        The flight controller's own landing is not commanded over, and cannot be held: it is asked for again if it
+        was not taken (as at any other time, and on the running clock), and nothing else is done: no gripper command
+        and no change of state until the hold is over.
+
+        A track not seen while held grows old by the time held: it is not flown on afterwards as if just seen.
         """
+        why = "the local position stepped: holding while the step is followed, and a second more"
+        if self._landing or self.state in (LANDING, CARRYING_FAULT):
+            return Command(RUNNING, mode=self._land(r, now, why).mode, reason=why)
         if last_s is not None:
             self.held_s += now - last_s
             self._last_s = last_s
-        why = "the local position stepped: holding while the step is followed, and a second more"
-        if self._landing or self.state in (LANDING, CARRYING_FAULT):
-            return Command(RUNNING, reason=why)
+            if r.target is None and self._target_seen_s is not None:
+                self._target_seen_s -= now - last_s
         if not self._holding_step:
             self._holding_step, self._cmd = True, (r.e, r.n, r.up)
         self._hold_velocity = not self._hold_velocity if frame_moved_m > REANCHOR_M else False
