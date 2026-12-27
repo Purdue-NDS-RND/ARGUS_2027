@@ -272,6 +272,8 @@ else
     run_test "" sim/test/test_inject.py
     run_test "" sim/test/test_loc_check.py
     run_test "" sim/test/test_estimator_option.py
+    run_test "" sim/test/test_frame_saver.py
+    run_test "" sim/test/test_marker_frames.py
     run_test src/drone_utils src/drone_utils/test/test_stream_keeper.py
     run_test src/drone_utils src/drone_utils/test/test_health.py
     run_test src/drone_utils src/drone_utils/test/test_health_monitor_node.py

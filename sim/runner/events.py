@@ -184,7 +184,7 @@ class LandingWatcher:
 
 
 def tools_needed(manifest: dict) -> set[str]:
-    """Which sim tools a scenario needs running beside the flight: "wind", "gps_events", "time_check", "rate_check", "projection_check", "estimator_check", "height_check", "record", "payload_bridge", "sensor_check", "truth_poses", "loc_check", "preflight"."""
+    """Which sim tools a scenario needs running beside the flight: "wind", "gps_events", "time_check", "rate_check", "projection_check", "estimator_check", "height_check", "record", "payload_bridge", "sensor_check", "truth_poses", "loc_check", "preflight", "frame_saver"."""
     needed = set()
     wind = manifest.get("wind") or {}
     if wind.get("mean_mps") or wind.get("gust_mps") or wind.get("discrete_gust_mps"):
@@ -217,6 +217,8 @@ def tools_needed(manifest: dict) -> set[str]:
         needed.add("recovery_cv_check")  # the green X and bucket detector's pixels against the truth
     if ((manifest.get("node_flags") or {}).get("flow_odometry") or {}).get("flow_odometry") is True:
         needed.add("flow_check")  # the flow odometry's velocity against the true velocity
+    if manifest.get("save_frames"):
+        needed.add("frame_saver")  # the camera's frames of one stretch of the flight are saved as pictures
     return needed
 
 
@@ -242,6 +244,7 @@ def unsupported(manifest: dict, tools_present) -> str:
         "preflight": "it says what the preflight must say, and the tool that runs it (sim/preflight_check.py) is missing",
         "recovery_cv_check": "it turns the recovery detector on, and the check of it against the truth (sim/recovery_cv_check.py) is missing",
         "flow_check": "it turns the flow odometry on, and the check of it against the true velocity (sim/flow_check.py) is missing",
+        "frame_saver": "it asks for the camera's frames to be saved, and the tool that saves them (sim/frame_saver.py) is missing",
     }
     missing = tools_needed(manifest) - set(tools_present)
     return "; ".join(reasons[name] for name in sorted(missing, reverse=True))

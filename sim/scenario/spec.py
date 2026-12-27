@@ -14,6 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import frame_saver  # noqa: E402  (sim/frame_saver.py: what save_frames may hold)
 import inject  # noqa: E402  (sim/inject.py: what a GPS event may be)
 import sensor_profiles  # noqa: E402  (sim/sensor_profiles.py: the camera profiles)
 
@@ -22,6 +23,7 @@ KEYS = {
     "config", "targets", "payload", "bucket", "coordinate_error", "flags", "node_flags", "node_params", "objects", "waypoints",
     "wind", "gps_events", "sun", "sensor_profile", "sitl_params", "judge", "list_file", "driver", "sim_time",
     "sensor_check", "truth_poses", "dds_profile", "survey", "expect_log", "grab_refusals", "forbid_log", "fc_scripts", "preflight",
+    "axis_bars", "save_frames",
 }  # fmt: skip
 REQUIRED = ("mission", "site")
 # Fast DDS profiles a scenario may ask for (`dds_profile`): sim/config/fastdds_<name>.xml. Asked for only by
@@ -139,6 +141,8 @@ class Scenario:
     sensor_check: bool = False  # the flight is run beside sim/sensor_check.py and must pass it (SIM-05)
     truth_poses: bool = False  # true poses go out on /sim/truth/poses during the flight (sim/truth_poses.py)
     dds_profile: Optional[str] = None  # a Fast DDS profile for the run's container (sim/config/fastdds_<name>.xml), or None: the built-in transports
+    axis_bars: bool = True  # false: the run's world is without the base world's three axis bars at the origin (they stand on whatever lies at the takeoff point)
+    save_frames: Optional[dict] = None  # {after_log, wait_s, seconds, elsewhere_every_s}: sim/frame_saver.py saves the camera's frames of that stretch (a diagnostic), or None
     description: str = ""
     extra: dict = field(default_factory=dict)
 
@@ -333,6 +337,14 @@ def parse_scenario(data, path: Path) -> Scenario:
     for key in ("sensor_check", "truth_poses"):
         if not isinstance(data.get(key, False), bool):
             raise BuildError(f"{where}: {key} must be true or false, got {data[key]!r}")
+    if not isinstance(data.get("axis_bars", True), bool):
+        raise BuildError(f"{where}: axis_bars must be true or false, got {data['axis_bars']!r}")
+    save_frames = None
+    if data.get("save_frames") is not None:
+        try:
+            save_frames = frame_saver.check_settings(data["save_frames"])
+        except ValueError as error:
+            raise BuildError(f"{where}: {error}") from error
     expect_log = data.get("expect_log") or []
     if not isinstance(expect_log, list) or not all(isinstance(line, str) and line.strip() for line in expect_log):
         raise BuildError(f"{where}: expect_log is a list of pieces of text the mission's log must contain")
@@ -385,6 +397,8 @@ def parse_scenario(data, path: Path) -> Scenario:
         sensor_check=data.get("sensor_check", False),
         truth_poses=data.get("truth_poses", False),
         dds_profile=dds_profile,
+        axis_bars=data.get("axis_bars", True),
+        save_frames=save_frames,
         description=str(data.get("description", "")),
     )
 

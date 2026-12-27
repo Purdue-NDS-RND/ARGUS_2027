@@ -5,6 +5,11 @@
 # track for the last metres, and sets the bucket down on the marker. Without the flags the same flight sets it down
 # at the coordinates, 1.5 m off (flown as a control: docs/results/2026-11-24-visual-homing.md).
 #
+# axis_bars: false. The base world's three axis bars start at the origin, which is where the tag lies: the green and
+# the red one run across the tag from its centre and the blue one stands on it. With them the tag is read only from
+# above about 6 m, where it is small in the picture, and not at the 5 m the bucket is carried at; a field has no such
+# bars. The frames and the counts: docs/results/2026-12-27-marker-homing-cause.md.
+#
 # Flown with --variants on.
 description: The recovery on the real detector with the return point published 1.5 m off and a home marker lying at the true place - the bucket must be set down on the marker.
 mission: recovery
@@ -16,6 +21,7 @@ params: sim_recovery_mission.yaml
 sim_time: true
 sensor_profile: recovery
 truth_poses: true
+axis_bars: false
 flags:
   use_frame_time_pose: true
   use_target_estimator: true
