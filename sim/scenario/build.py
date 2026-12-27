@@ -316,16 +316,36 @@ _VEHICLE_POSE = re.compile(r'<uri>model://iris_downcam</uri>\s*<pose degrees="tr
 
 
 # Gazebo's system that applies a force to a body on request: what sim/wind.py blows through (SIM-03).
+_AXES_MODEL = re.compile(r'<model name="axes">.*?</model>', re.DOTALL)
+_AXIS_BAR = re.compile(r'[ \t]*<visual name="[rgb]">.*?</visual>\n?', re.DOTALL)
+
+
+def without_axis_bars(world_sdf: str) -> str:
+    """The world without the three bars of its `axes` model: the red and the green one lying along x and y from the origin, and the
+    blue one standing 10 m up from it. They are a help in Gazebo's window and nothing a field has; a scenario with something lying at
+    the takeoff point that the camera must read (`axis_bars: false`) is flown without them. The model stays: its link carries a sensor."""
+    model = _AXES_MODEL.search(world_sdf)
+    if model is None:
+        raise BuildError("the base world has no model named 'axes' to take the bars from")
+    bare, taken = _AXIS_BAR.subn("", model.group(0))
+    if taken != 3:
+        raise BuildError(f"the base world's axes model has {taken} bars named r, g and b, not 3")
+    return world_sdf[: model.start()] + bare + world_sdf[model.end() :]
+
+
 WRENCH_SYSTEM = '    <plugin filename="gz-sim-apply-link-wrench-system" name="gz::sim::systems::ApplyLinkWrench"/>\n'
 
 
 def build_world(
-    base_sdf: str, site: site_file.Site, objects: list[dict], sun: dict | None, windy: bool = False, vehicle_model: str | None = None, hung: tuple = (), hook_link: str | None = None
+    base_sdf: str, site: site_file.Site, objects: list[dict], sun: dict | None, windy: bool = False, vehicle_model: str | None = None, hung: tuple = (), hook_link: str | None = None,
+    axis_bars: bool = True,
 ) -> str:
     """The run's world. `hung` names the objects that can hang from the vehicle: their models get the joint to `vehicle_model`.
 
     A bucket's joint is to `hook_link` when the vehicle has a hook (the recovery vehicle), so that it swings with it."""
     text = site_file.site_world(base_sdf, site)
+    if not axis_bars:  # asked for by the scenario; otherwise the base world's, as before
+        text = without_axis_bars(text)
     if sun is not None:  # otherwise the base world's light, as in the 2026 sim
         elevation, azimuth = math.radians(sun["elevation_deg"]), math.radians(sun["azimuth_deg"])
         # The light travels from the sun: opposite to the direction the sun is seen in.
@@ -615,7 +635,7 @@ def build_run(
         objects = [carry(item, stood) if item["name"] == carried[0] else item for item in objects]
     hung = tuple(name for name in (carried[0] if carried else None, scenario.bucket) if name)
     hook = profile.get("hook")
-    world = build_world(base_world, site, objects, scenario.sun, windy, profile["model"], hung, hook["link"] if hook else None)
+    world = build_world(base_world, site, objects, scenario.sun, windy, profile["model"], hung, hook["link"] if hook else None, scenario.axis_bars)
 
     # The localisation node's oracle detector reports the run's true objects: it is told which and how large.
     oracle = None
@@ -721,6 +741,8 @@ def build_run(
         },
         "sensor_check": scenario.sensor_check,  # true: sim/sensor_check.py runs beside the flight, which must pass it
         "truth_poses": scenario.truth_poses,  # true: sim/truth_poses.py publishes true poses during the flight
+        "axis_bars": scenario.axis_bars,  # false: this run's world.sdf is without the base world's axis bars
+        "save_frames": scenario.save_frames,  # the stretch of the flight whose camera frames sim/frame_saver.py saves, or None
         "dds_profile": scenario.dds_profile,  # a Fast DDS profile for the container (sim/container/start.sh), or None
         # Text the flight's launch.log must contain (sim/runner/result.py). The lines are the flags-on mission's.
         "expect_log": list(scenario.expect_log) if flags_on else [],
