@@ -45,8 +45,9 @@ SHORT = (rf.ACQUIRE, rf.LOST_TARGET, rf.CARRYING_FAULT)  # states the test world
 
 
 class SteppedWorld(flight_tests.World):
-    def __init__(self, step_in=None, shape=stays, delay_s=None, followed=True, velocity=True, heals=False, **world):
+    def __init__(self, step_in=None, shape=stays, delay_s=None, followed=True, velocity=True, heals=False, place_after_s=0.0, home_fix=None, **world):
         super().__init__(**world)
+        self.place_after_s, self.home_fix = place_after_s, home_fix  # the pickup cannot be placed before then; a homing fix, as test_recovery_flight.seen_within makes one
         delay_s = (0.0 if step_in in SHORT else 0.3) if delay_s is None else delay_s
         self.step_in, self.shape, self.delay_s, self.followed, self.velocity, self.heals = step_in, shape, delay_s, followed, velocity, heals
         self.flight = None
@@ -85,9 +86,11 @@ class SteppedWorld(flight_tests.World):
 
         e, n = moved(true_now)
         target = reading.target if reading.target is None else dataclasses.replace(reading.target, e=reading.target.e + self.offset[0], n=reading.target.n + self.offset[1])
+        home = None if self.home_fix is None or self.flight is None else self.home_fix(self.flight, self)
         reading = dataclasses.replace(
             reading, e=e, n=n, target=target, fix=self.anchor.to_global(e, n) if self.gps else None,
-            pickup_en=moved(reading.pickup_en, shift), boundary=None if reading.boundary is None else tuple(moved(corner, shift) for corner in reading.boundary),
+            homing=None if home is None else dataclasses.replace(home, e=home.e + self.offset[0], n=home.n + self.offset[1]),
+            pickup_en=moved(reading.pickup_en, shift) if self.t - 100.0 >= self.place_after_s else None, boundary=None if reading.boundary is None else tuple(moved(corner, shift) for corner in reading.boundary),
         )  # fmt: skip
         self.reported = reading  # in the frame as it stands, before anything the guard says is put in
         if not self.followed:
@@ -131,8 +134,9 @@ def fly(flight, world, seconds=900.0, until=None):
 
 
 # Every state of the mission the usual flight passes through with setpoints of its own, and what puts it in the others.
-ON_THE_WAY = [rf.TRANSIT, rf.ACQUIRE, rf.APPROACH, rf.CENTRE, rf.CONE_DESCENT, rf.ENGAGE, rf.LIFT, rf.VERIFY_ATTACH, rf.CLIMB, rf.RETURN, rf.SET_DOWN]
+ON_THE_WAY = [rf.TRANSIT, rf.ACQUIRE, rf.APPROACH, rf.CENTRE, rf.CONE_DESCENT, rf.ENGAGE, rf.LIFT, rf.VERIFY_ATTACH, rf.CLIMB, rf.RETURN, rf.SET_DOWN, rf.CLEAR]
 SIDE = {
+    rf.CHECKS: dict(place_after_s=3.0),  # the pickup cannot be placed for the first three seconds: the takeoff's place is taken, and the checks wait
     rf.SEARCH: dict(pickup=(52.0, 30.0)),  # the coordinates are 12 m off: nothing seen over them
     rf.ABORT_CLIMB: dict(grab_misses=1),  # the hook comes up empty once
     rf.LOST_TARGET: dict(lose_below_hook_m=0.8, heals=True),  # the handle is lost low down, once
@@ -327,6 +331,49 @@ def test_a_published_return_point_is_placed_through_the_takeoff_pair_as_it_stood
     flight = world.flight = rf.RecoveryFlight(flight_tests.plan(position_step_guard=True, return_target=target))
     last = fly(flight, world)
     assert last.status == rf.SUCCESS and math.hypot(*world.bucket) < 0.4 and "cannot be placed" in " ".join(command.reason for command in world.commands) + flight.reason
+
+
+def test_a_step_while_retreating_from_over_the_bucket_still_ends_two_metres_to_the_side_of_it():
+    """RETREAT: three descents that took nothing, and the mission fails clear of the bucket. Its goal to the side is held in the local frame."""
+    for shape in (stays, slides):
+        flight, world = stepped(rf.RETREAT, shape=shape, grab_misses=3)
+        last = fly(flight, world)
+        assert world.stepped_s is not None and last.status == rf.FAILURE and "descents onto the handle" in last.reason
+        assert math.hypot(world.pos[0] - (world.bucket[0] + 2.0), world.pos[1] - world.bucket[1]) < 0.4 and world.pos[2] > 2.0  # over the ground
+        assert {point[4] for point in world.path if point[5]} == {rf.RETREAT} and world.moved_after_the_step(1.5) <= 0.3
+        assert flight.abort_mode() == rr.ABORT_LAND
+
+
+def test_a_place_taken_by_homing_and_one_fixes_are_still_agreeing_on_move_with_the_frame():
+    marker = (1.5, -1.0)  # where the return point really is, as a home marker shows it: 1.8 m from the takeoff's coordinates
+
+    def flown(step_when):
+        flight = rf.RecoveryFlight(flight_tests.plan(position_step_guard=True, homing=True))
+        world = SteppedWorld(home_fix=flight_tests.seen_within(marker))
+        world.flight = flight
+        noted, command = None, None
+        for _ in range(20 * 900):
+            if world.entered_s is None and step_when(flight):
+                world.step_now()
+                world.delay_s = 0.0
+                noted = (flight.homed, flight._homing_candidate, flight.homing_takes)
+            command = flight.update(world.readings())
+            if noted is not None and len(noted) == 3:
+                noted += ((flight.homed, flight._homing_candidate),)  # on the tick of the step: moved before anything else is done
+            world.apply(command)
+            if command.status != rf.RUNNING:
+                break
+        return flight, world, command, noted
+
+    # The step comes with a place taken: it is the same place after, 10 m north in the frame, and it is not taken a second time.
+    flight, world, last, (homed, _candidate, takes, (homed_after, _)) = flown(lambda f: f.homed is not None)
+    assert takes == 1 and homed_after == pytest.approx((homed[0], homed[1] + 10.0), abs=1.0e-6)
+    assert last.status == rf.SUCCESS and flight.homing_takes == 1 and math.hypot(world.bucket[0] - marker[0], world.bucket[1] - marker[1]) < 0.4
+    # The step comes while fixes are agreeing on a place not yet taken: the agreement goes on from where it was.
+    flight, world, last, (homed, candidate, takes, (_, candidate_after)) = flown(lambda f: f.homed is None and f._homing_candidate is not None)
+    assert homed is None and takes == 0
+    assert candidate_after[:2] == pytest.approx((candidate[0], candidate[1] + 10.0), abs=1.0e-6) and candidate_after[2] == candidate[2]  # the same place, agreeing since the same moment
+    assert last.status == rf.SUCCESS and flight.homing_takes == 1 and math.hypot(world.bucket[0] - marker[0], world.bucket[1] - marker[1]) < 0.4
 
 
 def test_the_boundary_and_the_search_move_with_the_frame():

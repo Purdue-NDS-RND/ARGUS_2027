@@ -21,13 +21,14 @@ SLIDE = [(0.0, 4.98), (0.1, 4.98), (0.2, 4.05), (0.3, 2.62), (0.4, 1.65), (0.5, 
 
 
 def slide(since):
-    """EKF3's slide: 5 m north in one sample and back over 0.8 s, 0.37 m past where it began; then back to the truth at 0.03 m/s."""
+    """EKF3's slide, as in the logs: 5 m north in one sample and back over 0.8 s, 0.37 m past where it began; then back
+    toward the truth at 0.11 m/s for two seconds, and the last 0.15 m at 0.03 m/s."""
     if since < 0.0:
         return 0.0
     for (t0, a), (t1, b) in zip(SLIDE, SLIDE[1:]):
         if since < t1:
             return a + (b - a) * (since - t0) / (t1 - t0)
-    return min(0.0, -0.37 + 0.03 * (since - 1.3))
+    return min(0.0, max(-0.37 + 0.11 * (since - 1.3), -0.15 + 0.03 * (since - 3.3)))
 
 
 def flown(t, north, east, vn, ve):
@@ -57,9 +58,9 @@ def test_a_slide_as_a_glitch_ends_is_followed_back_where_the_pair_rule_keeps_mos
     (step,) = report["steps"]
     assert step["began_s"] == 29.9 and step["in_a_gps_fault"] and step["largest_m"] == 4.98
     assert abs(step["followed_en"][1] - step["really_en"][1]) <= 0.05 and step["apart_m"] <= 0.05 and abs(step["followed_en"][0]) <= 0.01
-    assert -0.37 <= step["followed_en"][1] <= -0.25  # the slide, and what of the creep back stood out
+    assert -0.2 <= step["followed_en"][1] <= -0.1  # the slide, and the creep back for as long as it stood out
     assert step["pair_rule_en"][1] > 0.9  # 4.98 less the pairs of the slide over 0.5 m: what one-pair-at-a-time keeps at 10 Hz
-    assert report["drifted_after_m"] <= 0.37 and not report["problems"]
+    assert report["drifted_after_m"] <= 0.2 and not report["problems"] and report["missed_s"] == []
     # (the frame went on creeping back to the truth after the step was at rest: that is the drift, and it is not followed)
     assert abs(report["really_at_the_end_en"][1]) <= 0.01 and report["followed_in_all_en"] == step["followed_en"]
 
@@ -85,6 +86,20 @@ def test_a_step_outside_any_gps_fault_and_one_followed_wrongly_are_problems_and_
     lying = [(t, east, north, ve, vn + (-3.0 if 30.1 <= t <= 30.6 else 0.0)) for t, east, north, ve, vn in flown_samples]
     report = step_replay.replay(lying, truth, faults)
     assert any("from what the position really stepped" in problem for problem in report["problems"])
+
+
+def test_a_real_step_nothing_followed_a_shift_that_ends_wide_and_a_step_with_no_truth_are_problems(tmp_path):
+    # The position comes 0.9 m off the simulator's in half a second, never 0.5 m in one pair: nothing is followed, and it is said.
+    crept = step_replay.replay_log(flight(tmp_path, "crept.BIN", lambda t: min(0.9, max(0.0, 1.8 * (t - 29.0)))))
+    assert crept["steps"] == [] and crept["missed_s"] and any("really stepped at" in problem and "nothing was followed" in problem for problem in crept["problems"])
+    # A step followed rightly, after which the position walks 0.6 m on, slowly: at the log's end the shift is wide of it.
+    walked = step_replay.replay_log(flight(tmp_path, "walked.BIN", lambda t: 0.0 if t < 29.9 else 5.0 + min(0.6, 0.04 * max(0.0, t - 35.0))))
+    assert walked["steps"][0]["apart_m"] <= 0.05 and any("at the log's end" in problem for problem in walked["problems"])
+    # No simulator position in the log: a step is followed, and there is nothing to hold it against.
+    samples, _truth, faults, _estimator = step_replay.read_flight(flight(tmp_path, "stays.BIN", lambda t: 10.0 if t >= 29.9 else 0.0))
+    blind = step_replay.replay(samples, [], faults)
+    assert blind["steps"][0]["followed_en"] == [0.0, 10.0] and blind["steps"][0]["apart_m"] is None
+    assert any("no simulator position" in problem for problem in blind["problems"])
 
 
 def test_a_log_without_the_position_controllers_record_says_so(tmp_path):

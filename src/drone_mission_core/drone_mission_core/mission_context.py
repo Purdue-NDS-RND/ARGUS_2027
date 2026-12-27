@@ -449,9 +449,10 @@ class MissionContext:
         if guard is None:
             return None
         pose = self._node._local_pose
-        if pose is not None:
+        stamp_ns = None if pose is None else self._stamp_ns(pose)
+        if stamp_ns is not None:  # (a pose with no stamp is no pose to the mission either)
             try:
-                guard.on_pose(self._stamp_ns(pose), (pose.pose.position.x, pose.pose.position.y))
+                guard.on_pose(stamp_ns, (pose.pose.position.x, pose.pose.position.y))
             except Exception as error:  # noqa: BLE001  (the mission is told the frame is not followed; its tick goes on)
                 guard.follower.lose(f"the position step guard failed on a pose ({type(error).__name__}: {error})")
         return guard.state(self._now_ns())
