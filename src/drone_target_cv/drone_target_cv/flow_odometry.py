@@ -392,6 +392,11 @@ class OpticalFlowMessages:
         self._last_sent_ns: Optional[int] = None
         self._carried = [0.0, 0.0]  # radians a second, about forward and left: what the last message's rounding left
 
+    def reset(self) -> None:
+        """Forget the last message: it did not leave, or the reader may not have had it. The next is a first message again."""
+        self._last_sent_ns = None
+        self._carried = [0.0, 0.0]
+
     def fields(self, sample: FlowSample, sent_ns: int) -> Optional[dict]:
         """The message for a sample that leaves at `sent_ns`, or None when it is too soon after the last to be sent."""
         between_s = None if self._last_sent_ns is None else (int(sent_ns) - self._last_sent_ns) * 1.0e-9

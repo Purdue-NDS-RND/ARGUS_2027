@@ -82,7 +82,7 @@ def rangefinder(stamp_ns, metres, least=0.2, most=12.0):
 def clocked(node):
     """The node's clock in the test's hands: get_clock().now().nanoseconds is `now["ns"]`."""
     now = {"ns": 0}
-    node.get_clock = lambda: types.SimpleNamespace(now=lambda: types.SimpleNamespace(nanoseconds=now["ns"]))
+    node.get_clock = lambda: types.SimpleNamespace(ros_time_is_active=True, now=lambda: types.SimpleNamespace(nanoseconds=now["ns"]))  # the simulation's time
     return now
 
 
@@ -431,3 +431,52 @@ def test_a_message_is_scaled_by_the_moment_it_leaves_not_by_its_frames_stamp(ros
     read = [reading.velocity(height_m)[0] for reading in readings[1:]]
     # One count is 0.225 m/s after 75 ms and 0.075 after 25. Scaled by the stamps' 50 ms, the readings would be 1.5 and 0.5 m/s by turns.
     assert all(abs(value - 1.0) <= receiver.one_count_mps(height_m, 0.075) for value in read) and pictures.mean(read) == pytest.approx(1.0, abs=0.1), read
+
+
+
+def test_off_the_simulations_time_a_message_is_scaled_by_a_clock_nothing_sets_and_one_refused_is_counted(ros):
+    """The system's clock can be stepped by a time sync between two messages; here it stands still, and is not read."""
+    node = node_with(ros, **{"features.flow_odometry": True, "send_optical_flow": True})
+    from drone_target_cv import flow_odometry_node
+
+    steady, field, height_m, sent = {"ns": 77_000_000_000}, pictures.ground(), 3.0, []
+    ros.setattr(flow_odometry_node, "_steady_ns", lambda: steady["ns"])
+    node.get_clock = lambda: types.SimpleNamespace(ros_time_is_active=False, now=lambda: types.SimpleNamespace(nanoseconds=999_000_000_005))
+    per_frame = pictures.FOCAL / height_m / 20  # 1 m/s forward
+
+    def frame(index):
+        stamp_ns = T0 + index * FRAME_NS
+        for back_ns in (25_000_000, 0):
+            node.subscriptions[POSE_TOPIC](pose(stamp_ns - back_ns, height_m))
+        node.subscriptions[RANGE_TOPIC](rangefinder(stamp_ns - 1_000_000, height_m))
+        before = len(node.publishers[SEND].sent)
+        node.subscriptions[IMAGE_TOPIC](mono(pictures.view(field, dy=per_frame * index), stamp_ns))
+        return [(steady["ns"], message) for message in node.publishers[SEND].sent[before:]]
+
+    for index in range(12):
+        steady["ns"] += FRAME_NS
+        sent += frame(index)
+    read = [reading.velocity(height_m)[0] for reading in receiver.received(sent)[1:]]
+    assert len(read) == 7 and all(abs(value - 1.0) <= receiver.one_count_mps(height_m, 0.05) for value in read), read
+    assert flow_odometry_node.NOT_SENT_TOO_SOON not in node.whys
+    steady["ns"] += 1_000_000  # a frame handled a millisecond after the last message left
+    assert frame(12) == [] and node.whys[flow_odometry_node.NOT_SENT_TOO_SOON] == 1 and len(node.publishers[VELOCITY].sent) == 9  # its velocity and status go out as ever
+
+
+def test_a_message_that_could_not_be_sent_is_said_and_the_next_is_a_first_message_again(ros):
+    node = node_with(ros, **{"features.flow_odometry": True, "send_optical_flow": True})
+    publisher, calls = node.publishers[SEND], {"count": 0}
+    publish = publisher.publish
+
+    def failing_once(message):
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise RuntimeError("the link is down")
+        publish(message)
+
+    publisher.publish = failing_once
+    field = pictures.ground()
+    fly(node, [pictures.view(field, dy=2.0 * index) for index in range(9)])
+    assert node.whys == {"a message could not be sent": 1} and "could not be sent to the flight controller (the link is down)" in node.logger.error.call_args[0][0]
+    # Five samples: the first message, the one that failed, then one with no quality (nothing left before it to scale it by), then two as usual.
+    assert [message.quality > 0 for message in publisher.sent] == [False, False, True, True] and len(node.publishers[VELOCITY].sent) == 5
