@@ -117,6 +117,7 @@ run_test "" tools/test/test_dataflash_params.py
 run_test "" sim/test/test_nightly.py
 run_test "" sim/test/test_ekf_log.py
 run_test "" sim/test/test_recovery_ekf.py
+run_test "" sim/test/test_safety_marks.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_centring_controller.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_release_gates.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_set_down.py
