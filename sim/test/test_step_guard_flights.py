@@ -63,28 +63,29 @@ def test_a_step_held_through_meets_the_mark_and_the_row_has_the_real_step_beside
     assert step["state"] == "VERIFY_ATTACH" and step["in_a_gps_fault"] and step["largest_m"] == 10.0
     assert step["really_en"] == [0.0, 10.0] and step["mission_followed_en"] == [0.0, 10.0] and step["apart_m"] == 0.0
     assert step["vehicle_moved_after_m"] < 0.02 and step["vehicle_moved_before_m"] < 0.02
-    assert item["mark"] == {"moved": True, "bucket": True, "quiet": None} and not item["problems"] and item["gps_faults"] == 1
+    assert item["mark"] == {"flew": True, "moved": True, "bucket": True, "quiet": None} and not item["problems"] and item["gps_faults"] == 1
+    assert (step["top_speed_mps"], step["height_m"], step["largest_lean_deg"], step["slid"]) == (0.0, 0.0, None, False)  # (this log has no ATT)
     table = step_guard_flights.render([item])
-    assert "| guard_gps_step | 1 | OK | 19.90 | 0.050 | VERIFY_ATTACH, 10.00 | +0.00, +10.00 | +0.00, +10.00 | 0.00 | 0.00 / 0.00 |" in table
-    assert "**met**: moved at most 0.3 m; **met**: bucket within 0.5 m" in table and "MISSED" not in table
+    assert "| guard_gps_step | 1 | OK | 19.90 | 0.050 | VERIFY_ATTACH, 10.00 | +0.00, +10.00 | +0.00, +10.00 | 0.00 | 0.00 / 0.00 | 0.00, n/a, 0.0 |" in table
+    assert "**met**: no crash; **met**: moved at most 0.3 m; **met**: bucket within 0.5 m" in table and "MISSED" not in table
 
 
 def test_a_vehicle_that_went_with_the_step_or_a_bucket_set_down_wide_misses_the_mark(tmp_path, capsys):
     run, folder = flight_folder(tmp_path, kicked_m=1.4, bucket_m=9.97, guard_says=())
     item = step_guard_flights.flight(run, folder)
     assert abs(item["steps"][0]["vehicle_moved_after_m"] - 1.4) < 0.08 and item["steps"][0]["mission_followed_en"] is None
-    assert item["mark"] == {"moved": False, "bucket": False, "quiet": None}
+    assert item["mark"] == {"flew": True, "moved": False, "bucket": False, "quiet": None}
     assert item["problems"] == ["the log has 1 step(s) of the local position and the mission followed 0"]
     assert step_guard_flights.main([str(run.parent.parent), "--logs", str(folder), "--json", str(tmp_path / "out.json")]) == 0
     printed = capsys.readouterr().out
-    assert "**MISSED**: moved at most 0.3 m; **MISSED**: bucket within 0.5 m" in printed and "1 flight(s): the mark met in 0, missed in 1" in printed
+    assert "**met**: no crash; **MISSED**: moved at most 0.3 m; **MISSED**: bucket within 0.5 m" in printed and "1 flight(s): the mark met in 0, missed in 1" in printed
     assert json.loads((tmp_path / "out.json").read_text())["flights"][0]["bucket_from_return_m"] == 9.97
 
 
 def test_with_no_gps_fault_anything_followed_misses_the_mark_and_nothing_followed_meets_it(tmp_path):
     run, folder = flight_folder(tmp_path / "quiet", step_north=0.0, guard_says=(), fault=False)
     item = step_guard_flights.flight(run, folder)
-    assert item["steps"] == [] and item["mark"] == {"moved": None, "bucket": True, "quiet": True} and item["gps_faults"] == 0
+    assert item["steps"] == [] and item["mark"] == {"flew": True, "moved": None, "bucket": True, "quiet": True} and item["gps_faults"] == 0
     assert "| none |" in step_guard_flights.render([item])
     run, folder = flight_folder(tmp_path / "noisy", step_north=0.0, guard_says=((0.6, 0.0),), fault=False)
     item = step_guard_flights.flight(run, folder)
@@ -98,3 +99,15 @@ def test_a_frame_the_guard_gave_up_on_is_said(tmp_path):
     item = step_guard_flights.flight(run, folder)
     assert item["gave_up"] == "no velocity while a position step was being followed"
     assert "the guard gave up: no velocity" in step_guard_flights.render([item])
+
+
+def test_a_crash_ardupilot_names_is_in_the_row_and_misses_the_mark_whatever_the_runs_status(tmp_path):
+    run, folder = flight_folder(tmp_path)
+    log = folder / f"{run.name}.BIN"
+    log.write_bytes(log.read_bytes() + flight_test.message_at(64.9 + AHEAD_S, "Crash: Disarming: AngErr=62>30, Accel=0.1<3.0"))
+    result = json.loads((run / "result.json").read_text())
+    (run / "result.json").write_text(json.dumps({**result, "status": "INVALID", "reason": "the IMU rate was not held"}))
+    item = step_guard_flights.flight(run, folder)
+    assert item["crashes"] == ["66.9 s: Crash: Disarming: AngErr=62>30, Accel=0.1<3.0"] and item["mark"]["flew"] is False
+    table = step_guard_flights.render([item])
+    assert "INVALID: the IMU rate was not held" in table and "**MISSED**: no crash" in table and "**ArduPilot: 66.9 s: Crash: Disarming" in table
