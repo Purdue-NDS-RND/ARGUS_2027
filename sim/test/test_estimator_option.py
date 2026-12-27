@@ -62,11 +62,24 @@ def test_the_command_line_without_the_option_builds_the_same_bytes(tmp_path):
     assert json.loads((tmp_path / "run" / "scenario.json").read_text())["estimator"] == "sim"
 
 
-@pytest.mark.parametrize("path, variant", [(DELIVERY, "off"), (RECOVERY, "on")], ids=["delivery", "recovery"])
-def test_ekf3_adds_one_line_to_sitl_parm_and_changes_nothing_else_but_the_record(path, variant, tmp_path):
+# What --estimator ekf3 appends to sitl.parm, by vehicle. The recovery vehicle's source set 2 takes its velocity from
+# optical flow, and EKF3's arming check wants the flow sensor enabled for that: FLOW_TYPE, at the aircraft's value.
+EKF3_LINES = {"delivery": {"AHRS_EKF_TYPE": 3.0}, "recovery": {"FLOW_TYPE": 5.0, "AHRS_EKF_TYPE": 3.0}}
+AIRCRAFT_RECOVERY = ROOT / "docs" / "fc" / "recovery.parm"
+
+
+def parm_lines(path):
+    return [tuple(line.split()) for line in Path(path).read_text().splitlines()]
+
+
+@pytest.mark.parametrize("path, variant, vehicle", [(DELIVERY, "off", "delivery"), (RECOVERY, "on", "recovery")], ids=["delivery", "recovery"])
+def test_ekf3_adds_its_lines_to_sitl_parm_and_changes_nothing_else_but_the_record(path, variant, vehicle, tmp_path):
     plain = build_run(path, tmp_path / "plain", variant=variant)
     ekf3 = build_run(path, tmp_path / "ekf3", variant=variant, estimator="ekf3")
-    assert (ekf3 / "sitl.parm").read_bytes() == (plain / "sitl.parm").read_bytes() + b"AHRS_EKF_TYPE 3\n"
+    before, after = parm_lines(plain / "sitl.parm"), parm_lines(ekf3 / "sitl.parm")
+    assert [line for line in after if line in before] == before  # every line the default has, with its value, in its order
+    assert {name: float(value) for name, value in after if (name, value) not in before} == EKF3_LINES[vehicle]
+    assert len(after) == len(before) + len(EKF3_LINES[vehicle]) and after[-1] == ("AHRS_EKF_TYPE", "3")
     assert json.loads((plain / "scenario.json").read_text())["estimator"] == "sim"
     assert json.loads((ekf3 / "scenario.json").read_text())["estimator"] == "ekf3"
     for file in sorted(plain.iterdir()):
@@ -75,6 +88,62 @@ def test_ekf3_adds_one_line_to_sitl_parm_and_changes_nothing_else_but_the_record
         assert (ekf3 / file.name).read_bytes().replace(str(ekf3).encode(), b"<run>") == file.read_bytes().replace(str(plain).encode(), b"<run>"), file.name
     one, other = (json.loads((folder / "scenario.json").read_text().replace(str(folder), "<run>")) for folder in (plain, ekf3))
     assert {key for key in one if one[key] != other[key]} == {"estimator"}
+
+
+RECOVERY_FLIGHTS = sorted(path for path in SHIPPED if "sensor_profile: recovery" in path.read_text())
+
+
+@pytest.mark.parametrize("path", RECOVERY_FLIGHTS, ids=lambda p: f"{p.parent.name}/{p.stem}")
+def test_a_recovery_vehicle_on_ekf3_gets_the_aircrafts_flow_type(path, tmp_path):
+    """EK3_SRC2_VELXY 5 with FLOW_TYPE 0 is refused at arming on EKF3: "EK3 sources require OpticalFlow"."""
+    aircraft = build_module.read_parm(AIRCRAFT_RECOVERY)
+    ekf3 = dict(parm_lines(build_run(path, tmp_path / "ekf3", variant="on", estimator="ekf3") / "sitl.parm"))
+    assert float(ekf3["EK3_SRC2_VELXY"]) == 5 and float(ekf3["FLOW_TYPE"]) == aircraft["FLOW_TYPE"] == 5
+    # The default estimator makes no such check, and its file is the one it always was.
+    assert "FLOW_TYPE" not in dict(parm_lines(build_run(path, tmp_path / "sim", variant="on") / "sitl.parm"))
+
+
+def test_the_recovery_scenarios_are_found():
+    names = {f"{path.parent.name}/{path.stem}" for path in RECOVERY_FLIGHTS}
+    assert {"recovery/gate_pickup", "recovery/gate_pickup_detector", "recovery/gate_pickup_detector_narrow", "recovery/gps_step"} <= names
+
+
+def test_a_vehicle_with_no_flow_source_gets_no_flow_sensor_on_ekf3(tmp_path):
+    assert "sensor_profile: recovery" not in DELIVERY.read_text()
+    assert "FLOW_TYPE" not in (build_run(DELIVERY, tmp_path / "run", estimator="ekf3") / "sitl.parm").read_text()
+
+
+def test_the_sims_recovery_files_and_the_aircrafts_agree_on_every_ekf_source_and_flow_value_they_share():
+    """On EKF3 the sim's recovery vehicle flies sim/params/recovery.parm and recovery_ekf3.parm; the aircraft, docs/fc/recovery.parm."""
+    sim = {**build_module.read_parm(build_module.RECOVERY_PARM), **build_module.read_parm(build_module.RECOVERY_EKF3_PARM)}
+    aircraft = build_module.read_parm(AIRCRAFT_RECOVERY)
+
+    def sources_and_flow(params):
+        return {name for name in params if name.startswith(("EK3_SRC", "FLOW_"))}
+
+    shared = sources_and_flow(sim) & sources_and_flow(aircraft)
+    assert shared == {"EK3_SRC_OPTIONS", "EK3_SRC2_POSXY", "EK3_SRC2_VELXY", "EK3_SRC2_POSZ", "EK3_SRC2_VELZ", "EK3_SRC2_YAW", "FLOW_TYPE"}
+    for name in sorted(shared):
+        assert sim[name] == aircraft[name], name
+    # Neither file has a source or flow value the other lacks: on EKF3 the sim's profile is not short of the aircraft's.
+    assert sources_and_flow(sim) == sources_and_flow(aircraft)
+    # The EKF3 file is that one line, and the file every recovery flight gets has no flow sensor in it.
+    assert build_module.read_parm(build_module.RECOVERY_EKF3_PARM) == {"FLOW_TYPE": 5.0}
+    assert "FLOW_TYPE" not in build_module.read_parm(build_module.RECOVERY_PARM)
+
+
+def test_no_optical_flow_is_sent_and_source_set_2_is_not_asked_for_on_ekf3(tmp_path):
+    """FLOW_TYPE 5 only names where flow would come from. Nothing sends it, and nothing selects the set that would use it."""
+    import yaml
+
+    for name in ("gate_pickup", "gate_pickup_detector", "gate_pickup_detector_narrow", "gps_step"):
+        run = build_run(SCENARIOS / "recovery" / f"{name}.yaml", tmp_path / name, variant="on", estimator="ekf3")
+        params = yaml.safe_load((run / "params.yaml").read_text())
+        flow = params["flow_odometry"]["ros__parameters"]
+        assert flow["send_optical_flow"] is False and flow["features"]["flow_odometry"] is False, name
+        sitl = dict(parm_lines(run / "sitl.parm"))
+        assert float(sitl["EK3_SRC_OPTIONS"]) == 0, name  # EKF3 does not change source set by itself
+        assert not any(key.startswith(("SIM_FLOW", "EK3_SRC1_")) for key in sitl), name  # no simulated flow sensor; set 1 is ArduPilot's own (GPS)
 
 
 def test_ekf3_no_gps_noise_comes_with_it(tmp_path):
