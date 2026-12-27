@@ -128,6 +128,7 @@ run_test src/drone_mission_core src/drone_mission_core/test/test_recovery_grip.p
 run_test src/drone_mission_core src/drone_mission_core/test/test_recovery_return.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_recovery_flight.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_position_step.py
+run_test src/drone_mission_core src/drone_mission_core/test/test_recovery_step_guard.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_gps_route.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_step_probe.py
 run_test src/drone_mission_core src/drone_mission_core/test/test_fence_demo.py

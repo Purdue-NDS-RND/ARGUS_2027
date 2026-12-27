@@ -1,0 +1,336 @@
+"""The recovery flight with the position step guard on (flag position_step_guard): the local frame steps under it.
+
+The world is test_recovery_flight's, with a local frame that can move: the vehicle, the bucket and the takeoff point
+stay where they are, and everything the flight is told (its position, the track, a fix) and everything it commands
+is in the frame as it stands. The frame's moves go through the real follower (position_step.StepFollower), as the
+executor's guard gives them to the mission.
+"""
+
+import dataclasses
+import math
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import test_recovery_flight as flight_tests  # noqa: E402
+from drone_mission_core import position_step as ps  # noqa: E402
+from drone_mission_core import recovery_flight as rf  # noqa: E402
+from drone_mission_core import recovery_return as rr  # noqa: E402
+from test_position_step import shape_c as _slide  # noqa: E402
+from test_position_step import STEP_AT_S  # noqa: E402
+
+S = 1_000_000_000
+
+
+def stays(since):
+    """10 m north in one sample, for good."""
+    return (0.0, 10.0) if since >= 0.0 else (0.0, 0.0)
+
+
+def slides(since):
+    """5 m north in one sample, then the slide back to 0.37 m past where it began."""
+    return _slide(since + STEP_AT_S)
+
+
+def comes_back(since):
+    """10 m north in one sample, and back in one sample 20 s later."""
+    return (0.0, 10.0) if 0.0 <= since < 20.0 else (0.0, 0.0)
+
+
+SHORT = (rf.ACQUIRE, rf.LOST_TARGET, rf.CARRYING_FAULT)  # states the test world is in for a tick or two: the step comes on the first
+
+
+class SteppedWorld(flight_tests.World):
+    def __init__(self, step_in=None, shape=stays, delay_s=None, followed=True, velocity=True, heals=False, **world):
+        super().__init__(**world)
+        delay_s = (0.0 if step_in in SHORT else 0.3) if delay_s is None else delay_s
+        self.step_in, self.shape, self.delay_s, self.followed, self.velocity, self.heals = step_in, shape, delay_s, followed, velocity, heals
+        self.flight = None
+        self.entered_s = self.stepped_s = None
+        self.offset = (0.0, 0.0)  # how far the frame stands from where it began, now
+        self.follower = ps.StepFollower()
+        self.before = None  # the vehicle's true place at the last tick
+        self.path = []  # (t, east, north, up, the mission's state, held for a step) at every tick: the vehicle's true path
+        self.held = []  # the commands of the ticks held for a step
+        self.state = ps.StepState()
+
+    def step_now(self):
+        self.entered_s = self.t - self.delay_s
+
+    def readings(self):
+        reading = super().readings()
+        if self.entered_s is None and self.flight is not None and self.step_in is not None and self.flight.state == self.step_in:
+            self.entered_s = self.t
+        if self.entered_s is not None and self.t - self.entered_s >= self.delay_s:
+            self.stepped_s = self.stepped_s if self.stepped_s is not None else self.t
+            if self.heals:
+                self.lose_below_hook_m = None  # (whatever hid the handle is gone: the next descent sees it all the way)
+            self.offset = self.shape(self.t - self.stepped_s)
+        true_now = (reading.e, reading.n)
+        velocity = None
+        if self.before is not None and self.velocity:
+            velocity = ((true_now[0] - self.before[0]) / 0.05, (true_now[1] - self.before[1]) / 0.05)
+        self.before = true_now
+        stamp_ns = int(round(self.t * S))
+        self.follower.add(stamp_ns, (true_now[0] + self.offset[0], true_now[1] + self.offset[1]), velocity)
+        self.state = self.follower.state(stamp_ns)
+        shift = self.state.shift
+
+        def moved(point, by=self.offset):
+            return None if point is None else (point[0] + by[0], point[1] + by[1])
+
+        e, n = moved(true_now)
+        target = reading.target if reading.target is None else dataclasses.replace(reading.target, e=reading.target.e + self.offset[0], n=reading.target.n + self.offset[1])
+        reading = dataclasses.replace(
+            reading, e=e, n=n, target=target, fix=self.anchor.to_global(e, n) if self.gps else None,
+            pickup_en=moved(reading.pickup_en, shift), boundary=None if reading.boundary is None else tuple(moved(corner, shift) for corner in reading.boundary),
+        )  # fmt: skip
+        if not self.followed:
+            return reading  # the executor has no guard: the mission is told nothing of the frame
+        if self.state.lost:
+            return dataclasses.replace(reading, e=None, n=None, up=None, yaw_rad=None)  # (the mission's thin side: a frame not followed is no position)
+        return dataclasses.replace(reading, step=rf.FrameStep(shift, self.state.hold, self.state.steps))
+
+    def apply(self, command, dt=0.05):
+        self.path.append((self.t, *self.pos, self.flight.state if self.flight is not None else "", self.state.hold))
+        if self.state.hold:
+            self.held.append(command)
+        sent = command
+        if command.frame == rf.LOCAL and getattr(command, "zero_velocity", False):
+            sent = dataclasses.replace(command, frame=None)  # a zero-velocity setpoint: the vehicle stays where it is
+        elif command.frame == rf.LOCAL:
+            sent = dataclasses.replace(command, e=command.e - self.offset[0], n=command.n - self.offset[1])
+        elif command.frame == rf.GLOBAL:
+            east, north = self.anchor.to_local(command.lat, command.lon)  # the flight controller's global position is its local one: it moved too
+            lat, lon = self.anchor.to_global(east - self.offset[0], north - self.offset[1])
+            sent = dataclasses.replace(command, lat=lat, lon=lon)
+        super().apply(sent, dt)
+        self.commands[-1] = command  # (what the flight commanded, not what the frame made of it)
+
+    def moved_after_the_step(self, seconds=3.0):
+        """How far the vehicle itself went, over the ground, from where it was at the step, in the seconds after it."""
+        at = next(point for point in self.path if point[0] >= self.stepped_s - 1.0e-9)
+        return max(math.hypot(point[1] - at[1], point[2] - at[2]) for point in self.path if at[0] <= point[0] <= at[0] + seconds)
+
+
+def stepped(step_in, guard=True, plan=None, **world):
+    flight = rf.RecoveryFlight(flight_tests.plan(position_step_guard=guard, **(plan or {})))
+    world = SteppedWorld(step_in=step_in, **world)
+    world.flight = flight
+    return flight, world
+
+
+def fly(flight, world, seconds=900.0, until=None):
+    return flight_tests.fly(flight, world, seconds, until)
+
+
+# Every state of the mission the usual flight passes through with setpoints of its own, and what puts it in the others.
+ON_THE_WAY = [rf.TRANSIT, rf.ACQUIRE, rf.APPROACH, rf.CENTRE, rf.CONE_DESCENT, rf.ENGAGE, rf.LIFT, rf.VERIFY_ATTACH, rf.CLIMB, rf.RETURN, rf.SET_DOWN]
+SIDE = {
+    rf.SEARCH: dict(pickup=(52.0, 30.0)),  # the coordinates are 12 m off: nothing seen over them
+    rf.ABORT_CLIMB: dict(grab_misses=1),  # the hook comes up empty once
+    rf.LOST_TARGET: dict(lose_below_hook_m=0.8, heals=True),  # the handle is lost low down, once
+}
+
+
+@pytest.mark.parametrize("shape", [stays, slides, comes_back])
+@pytest.mark.parametrize("state", ON_THE_WAY + list(SIDE))
+def test_a_step_in_any_state_is_held_through_and_the_bucket_still_comes_down_at_the_true_takeoff(state, shape):
+    world_kw = dict(SIDE.get(state, {}))
+    flight, world = stepped(state, shape=shape, **world_kw)
+    last = fly(flight, world)
+    assert world.stepped_s is not None, "the step never came"
+    assert last.status == rf.SUCCESS, (flight.state, flight.reason)
+    # Over the ground: the bucket stands at the takeoff point, and the vehicle has landed two metres to the side of it.
+    assert math.hypot(*world.bucket) < 0.4 and not world.attached
+    assert math.hypot(world.pos[0] - 2.0, world.pos[1]) < 0.4 and world.pos[2] == 0.0
+    # Through the step and the second after, the vehicle stayed where it was.
+    held = [point for point in world.path if point[5]]
+    assert len(held) >= 20 * (ps.SETTLE_WINDOW_S + ps.HOLD_AFTER_S) - 2
+    first = held[0]
+    assert max(math.hypot(point[1] - first[1], point[2] - first[2]) for point in held if point[0] - first[0] < 2.0) <= 0.05
+    assert world.moved_after_the_step(1.5) <= 0.3
+    # Nothing came down, nothing was said to the gripper and the state did not change while it was held.
+    assert {point[4] for point in held if point[0] - first[0] < 2.0} == {state}
+    assert all(command.gripper is None and command.mode is None for command in world.held)
+    heights = [point[3] for point in held if point[0] - first[0] < 2.0]
+    assert min(heights) >= heights[0] - 0.02
+    # From the step on: no global setpoint, and a failure's abort is a landing.
+    after = [command for command, point in zip(world.commands, world.path) if point[0] >= world.stepped_s]
+    assert all(command.frame != rf.GLOBAL for command in after) and flight.stepped and flight.abort_mode() == rr.ABORT_LAND
+
+
+@pytest.mark.parametrize("state", [rf.CENTRE, rf.VERIFY_ATTACH, rf.RETURN, rf.SET_DOWN])
+def test_without_the_guard_the_same_step_takes_the_vehicle_with_it(state):
+    """What the flag is for: the mission's points stay in the old coordinates, and the vehicle flies to them."""
+    flight, world = stepped(state, guard=False, followed=False)
+    fly(flight, world, until=lambda f, w: w.stepped_s is not None and w.t - w.stepped_s > 4.0)
+    assert world.moved_after_the_step() > 5.0
+    # And with the guard, in the same world, it does not.
+    flight, world = stepped(state)
+    fly(flight, world, until=lambda f, w: w.stepped_s is not None and w.t - w.stepped_s > 4.0)
+    assert world.moved_after_the_step(1.9) <= 0.05
+
+
+def test_with_the_flag_off_not_one_command_changes_whatever_the_guard_says():
+    """The same flight three ways: no guard at all; the flag off and a guard's word in the readings all the same (a
+    step that never moves the frame, held for, and a shift named); and the flag on with a frame that never steps."""
+
+    def commands(flight, change=None):
+        world, out, attempts = flight_tests.World(), [], {}
+        for _ in range(20 * 900):
+            reading = world.readings()
+            command = flight.update(reading if change is None else change(reading, world))
+            # (a gripper command's attempt number is counted across every flight of the process: here, the order they came in)
+            out.append((flight.state, dataclasses.replace(command, attempt=attempts.setdefault(command.attempt, len(attempts)))))
+            world.apply(command)
+            if command.status != rf.RUNNING:
+                break
+        return out
+
+    plain = commands(rf.RecoveryFlight(flight_tests.plan()))
+    assert plain[-1][1].status == rf.SUCCESS and len(plain) > 2000
+
+    def told(reading, world):
+        holding = 130.0 <= world.t < 140.0 or 160.0 <= world.t < 161.0
+        return dataclasses.replace(reading, step=rf.FrameStep((3.0, -4.0) if world.t >= 130.0 else (0.0, 0.0), holding, 1 if world.t >= 130.0 else 0))
+
+    assert commands(rf.RecoveryFlight(flight_tests.plan()), told) == plain
+    assert commands(rf.RecoveryFlight(flight_tests.plan(position_step_guard=False)), told) == plain
+    # The flag on and no step: the same commands again (the guard does nothing until the frame moves).
+    quiet = commands(rf.RecoveryFlight(flight_tests.plan(position_step_guard=True)), lambda reading, world: dataclasses.replace(reading, step=rf.FrameStep()))
+    assert quiet == plain
+    assert not any(command.zero_velocity for _state, command in plain)
+    assert rf.Plan(hook_below_m=0.5, suspension_length_m=0.3, vehicle_kg=4.0, load_kg=1.0).position_step_guard is False and rf.Readings(now_s=0.0).step is None
+
+
+def test_the_plan_takes_the_flag_from_the_sequence():
+    config = dict(hook_below_m=0.5, suspension_length_m=0.3, vehicle_kg=4.0, load_kg=1.0)
+    from drone_mission_core.features import get_feature_flag
+
+    assert rf.plan_from_config(config, {"position_step_guard": True}, get_feature_flag).position_step_guard is True
+    assert rf.plan_from_config(config, {}, get_feature_flag).position_step_guard is False
+    assert rf.STEP_FLAG == ps.FLAG
+
+
+def test_while_the_frame_is_moving_the_hold_changes_its_kind_of_setpoint_each_tick_and_ends_on_the_point():
+    """ArduCopter's Guided mode starts its position controller again, at the vehicle's own position, whenever the kind
+    of setpoint changes (mode_guided.cpp, pva_control_start). A frame that slides with no reset reported leaves that
+    controller's target behind; a change of kind each tick the frame has moved drops the target where the vehicle is."""
+    flight, world = stepped(rf.VERIFY_ATTACH, shape=slides)
+    fly(flight, world, until=lambda f, w: w.stepped_s is not None and w.t - w.stepped_s > 6.0)
+    held = [(point[0] - world.stepped_s, command) for command, point in zip(world.commands, world.path) if point[5]]
+    sliding = [command.zero_velocity for since, command in held if 0.25 <= since <= 0.75]  # the frame moves 0.2 to 0.7 m a tick here
+    assert len(sliding) >= 9 and all(a != b for a, b in zip(sliding, sliding[1:]))
+    assert held[0][1].zero_velocity  # the tick the step came
+    at_rest = [command for since, command in held if since >= 1.5]
+    assert at_rest and not any(command.zero_velocity for command in at_rest)
+    assert all(command.frame == rf.LOCAL for _since, command in held)
+    # The point of the hold moves with the frame: over the ground it is one place throughout.
+    points = [(command.e - world.shape(since)[0], command.n - world.shape(since)[1]) for since, command in held if not command.zero_velocity]
+    assert max(math.hypot(point[0] - points[0][0], point[1] - points[0][1]) for point in points) <= 0.02
+    # One step in one sample: one change of kind, and back.
+    flight, world = stepped(rf.VERIFY_ATTACH, shape=stays)
+    fly(flight, world, until=lambda f, w: w.stepped_s is not None and w.t - w.stepped_s > 4.0)
+    assert [command.zero_velocity for command in world.held][:3] == [True, False, False] and sum(command.zero_velocity for command in world.held) == 1
+
+
+def test_a_states_time_limit_does_not_run_out_for_the_time_held_and_the_budget_still_does():
+    def again_and_again(since):  # 5 m there and back every 1.5 s, for 30 s: held throughout
+        return (0.0, 5.0 if since >= 0.0 and int(since / 1.5) % 2 == 0 and since < 30.0 else 0.0)
+
+    flight, world = stepped(rf.VERIFY_ATTACH, shape=again_and_again)  # VERIFY_ATTACH may last 15 s
+    last = fly(flight, world)
+    held = [point for point in world.path if point[5]]
+    assert held[-1][0] - held[0][0] > 30.0 and {point[4] for point in held} == {rf.VERIFY_ATTACH}
+    assert last.status == rf.SUCCESS and math.hypot(*world.bucket) < 0.4 and rf.CARRYING_FAULT not in flight.transitions
+    assert flight.held_s == pytest.approx(held[-1][0] - held[0][0], abs=0.2)
+    # The budget is the mission's whole time, held or not: 30 s held in TRANSIT, of a budget of 20 s.
+    flight, world = stepped(rf.TRANSIT, shape=again_and_again, plan=dict(time_budget_s=20.0))
+    last = fly(flight, world)
+    assert last.status == rf.FAILURE and "time budget" in last.reason
+    assert world.t - world.stepped_s >= 30.0  # it failed once the hold let it, not during it
+
+
+def test_a_frame_that_never_stops_stepping_is_held_for_a_minute_and_then_is_no_position():
+    def for_ever(since):
+        return (0.0, 5.0 if since >= 0.0 and int(since / 1.5) % 2 == 0 else 0.0)
+
+    flight, world = stepped(rf.CLIMB, shape=for_ever)
+    last = fly(flight, world)
+    assert rf.CARRYING_FAULT in flight.transitions and last.status == rf.FAILURE and "no position" in last.reason  # the bucket is on: landed with
+    assert world.attached and world.modes == [rf.LAND]
+    assert rf.STEP_HOLD_LIMIT_S <= flight.held_s <= rf.STEP_HOLD_LIMIT_S + 0.2
+
+
+@pytest.mark.parametrize("state, ends", [(rf.TRANSIT, "fails"), (rf.CENTRE, "fails"), (rf.CLIMB, "lands with the bucket"), (rf.RETURN, "lands with the bucket")])
+def test_a_step_that_cannot_be_followed_is_no_position_by_the_missions_own_rules(state, ends):
+    flight, world = stepped(state, velocity=False)  # a step with no velocity to hold it against
+    last = fly(flight, world)
+    assert world.state.lost and last.status == rf.FAILURE and "no position" in last.reason
+    assert flight.abort_mode() == rr.ABORT_LAND
+    after = [command for command, point in zip(world.commands, world.path) if point[0] >= world.stepped_s]
+    assert all(command.frame is None for command in after)  # the last setpoint stands; nothing new is commanded into a frame that is not known
+    if ends == "fails":
+        assert world.t - world.stepped_s == pytest.approx(rf.NO_POSITION_S, abs=0.2) and world.modes == []
+    else:
+        assert rf.CARRYING_FAULT in flight.transitions and world.modes == [rf.LAND] and world.attached and not world.opens
+
+
+def test_the_flight_controllers_own_landing_is_not_commanded_over_and_the_step_is_still_latched():
+    # A release that is refused: the mission lands with the bucket (CARRYING_FAULT). The frame steps during that landing.
+    flight, world = stepped(rf.CARRYING_FAULT, open_result=4)
+    last = fly(flight, world)
+    assert world.stepped_s is not None and last.status == rf.FAILURE and "landed with the bucket" in last.reason
+    assert all(command.frame is None and command.gripper is None for command in world.held)
+    assert flight.stepped and flight.abort_mode() == rr.ABORT_LAND
+    # The landing beside the bucket at the end, likewise.
+    flight, world = stepped(rf.LANDING)
+    last = fly(flight, world)
+    assert world.stepped_s is not None and last.status == rf.SUCCESS and all(command.frame is None for command in world.held)
+
+
+def test_a_step_before_the_gripper_ever_closed_makes_the_abort_a_landing_for_good():
+    flight, world = stepped(rf.TRANSIT, shape=lambda since: (0.0, 10.0) if 0.0 <= since < 8.0 else (0.0, 0.0))  # back after 8 s
+    assert flight.abort_mode() == rr.ABORT_RTL
+    seen = {}
+    for _ in range(20 * 60):
+        command = flight.update(world.readings())
+        seen.setdefault(world.stepped_s is not None, set()).add(flight.abort_mode())
+        world.apply(command)
+        if flight.state == rf.CONE_DESCENT:
+            break
+    assert seen[False] == {rr.ABORT_RTL} and seen[True] == {rr.ABORT_LAND}
+    assert world.t - world.stepped_s > 12.0 and world.state.steps == 2 and world.state.shift == pytest.approx((0.0, 0.0), abs=0.01)  # the frame is back, and the abort is still a landing
+    assert not flight.gripper_has_closed
+
+
+def test_a_published_return_point_is_placed_through_the_takeoff_pair_as_it_stood_before_the_step():
+    target = rr.ReturnTarget(rr.LATLON, *flight_tests.World().anchor.to_global(-6.0, 4.0))  # a published point 7 m from the takeoff
+    flight, world = stepped(rf.CLIMB, plan=dict(return_target=target))
+    last = fly(flight, world)
+    assert last.status == rf.SUCCESS and math.hypot(world.bucket[0] + 6.0, world.bucket[1] - 4.0) < 0.4  # over the ground, where it was published
+    # A mission that begins after a step takes no pair at all (the flight controller's latitude and longitude have moved): it returns to the takeoff.
+    world = SteppedWorld()
+    for tick in range(60):  # three seconds before the mission begins (the takeoff's), and the step in them
+        if tick == 10:
+            world.step_now()
+        world.readings()
+        world.apply(rf.Command())
+    assert world.state.steps == 1 and not world.state.hold
+    flight = world.flight = rf.RecoveryFlight(flight_tests.plan(position_step_guard=True, return_target=target))
+    last = fly(flight, world)
+    assert last.status == rf.SUCCESS and math.hypot(*world.bucket) < 0.4 and "cannot be placed" in " ".join(command.reason for command in world.commands) + flight.reason
+
+
+def test_the_boundary_and_the_search_move_with_the_frame():
+    square = ((-20.0, -20.0), (70.0, -20.0), (70.0, 70.0), (-20.0, 70.0))
+    flight, world = stepped(rf.SEARCH, pickup=(52.0, 30.0), boundary=square)
+    last = fly(flight, world)
+    assert last.status == rf.SUCCESS and math.hypot(*world.bucket) < 0.4
+    searched = [point for point in world.path if point[4] == rf.SEARCH]
+    assert all(-20.0 <= point[1] <= 70.0 and -20.0 <= point[2] <= 70.0 for point in searched)  # over the ground, inside the boundary throughout

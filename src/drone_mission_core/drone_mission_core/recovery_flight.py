@@ -84,6 +84,13 @@ monitor says UNTRUSTED (REC-6: `Readings.gps_trusted` False; then none is
 commanded while it says so, the abort is a landing, and the way back is flown
 in the local frame as far as it may be).
 
+With the flag `position_step_guard` on, the mission gives the flight what the position step guard says of the
+local frame each tick (`Readings.step`, position_step.py): when the frame itself steps (the flight controller's
+estimator takes a position it had been rejecting), everything the flight holds in that frame is moved by the
+step, the flight holds where it is while the step is followed and for a second after, and from the first step
+on the way back is flown in the local frame only and a failure's abort is a landing ("The local frame steps",
+below). With the flag off none of it is looked at.
+
 Every height in the plan is above the ground. The commanded height is walked
 in the local frame from where the vehicle is, by the difference between the
 height above the ground it has and the one it should have, so nothing here
@@ -95,7 +102,7 @@ The standard library and this package's rules.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, List, Optional, Sequence, Tuple
 
 from . import cone_descent as cone_rule
@@ -106,6 +113,7 @@ from .safety_limits import capped_speed
 FLAG = "package_recovery"
 UNTRUSTED_FLAG = "recovery_gps_untrusted"
 SWING_FLAG = grip.SWING_FLAG
+STEP_FLAG = "position_step_guard"  # position_step.FLAG (a test holds the two together)
 HOMING_FLAGS = ("marker_homing", "keyframe_homing")  # REC-7b: either makes the mission take the estimator's track of the home marker or of the takeoff point for the last metres home
 # Flags the spec names whose behaviour is another feature's and not built yet: a sequence that turns one on is
 # refused on the ground, not flown as if it were there.
@@ -162,6 +170,9 @@ MAX_PICKUP_DISTANCE_M = 1000.0  # a pickup further than this from the vehicle is
 # How long a state may last before it is given up (seconds). RETURN's and SEARCH's are worked out from their legs.
 STATE_LIMIT_S = {TRANSIT: 120.0, APPROACH: 60.0, CENTRE: 60.0, CONE_DESCENT: 90.0, ENGAGE: 30.0, LIFT: 30.0, VERIFY_ATTACH: 15.0, CLIMB: 30.0, SET_DOWN: 120.0, CLEAR: 30.0, ABORT_CLIMB: 30.0, LOST_TARGET: 60.0, LANDING: 90.0, RETREAT: 40.0}  # fmt: skip
 LEG_SLACK_S = 30.0
+# The position step guard (flag position_step_guard).
+STEP_HOLD_LIMIT_S = 60.0  # held for steps of the local frame this long in all: a frame that keeps stepping is not one to fly in, and it is no position
+REANCHOR_M = 0.05  # the frame moved more than this since the last tick: the hold's setpoint changes kind (see _hold_for_step)
 
 
 @dataclass(frozen=True)
@@ -194,6 +205,7 @@ class Plan:
     time_budget_s: float = 600.0
     max_attempts: int = 3
     land_after: bool = True  # land beside the bucket once clear of it; false leaves the vehicle hovering there for the next mission
+    position_step_guard: bool = False  # follow the local frame's own steps (Readings.step); off, nothing of the guard's is looked at
 
     def __post_init__(self) -> None:
         positive = ("suspension_length_m", "vehicle_kg", "load_kg", "capture_half_width_m", "transit_height_m", "search_height_m", "search_speed_mps", "approach_height_m", "centre_above_handle_m", "carry_height_m", "carry_speed_mps", "pendulum_m", "footprint_per_metre", "time_budget_s")  # fmt: skip
@@ -205,6 +217,8 @@ class Plan:
             raise ValueError(f"the engage is '{self.engage.mode}': the mission flies the plunge only (a sweep's crossing is not flown yet)")
         if not isinstance(self.land_after, bool):
             raise ValueError(f"land_after must be true or false, got {self.land_after!r}")
+        if not isinstance(self.position_step_guard, bool):
+            raise ValueError(f"position_step_guard must be true or false, got {self.position_step_guard!r}")
         if isinstance(self.max_attempts, bool) or not isinstance(self.max_attempts, int) or self.max_attempts < 1:
             raise ValueError(f"max_attempts must be a whole number of 1 or more, got {self.max_attempts!r}")
         if not self.approach_height_m > self.centre_above_handle_m + self.hook_below_m + self.handle_up_m:
@@ -225,6 +239,16 @@ class Target:
     age_s: float  # since the frame of its last hit
     confirmed: bool
     is_bucket: bool = True  # the bucket's own track (the handle is on it); false: the X's, good for finding and centring only
+
+
+@dataclass(frozen=True)
+class FrameStep:
+    """What the position step guard says of the local frame this tick (position_step.StepState, less what the mission
+    keeps to itself: a frame that can no longer be followed is given to the flight as no position)."""
+
+    shift: Tuple[float, float] = (0.0, 0.0)  # east and north the frame has moved, in all, since the executor began
+    hold: bool = False  # a step is being followed, or was until less than a second ago
+    steps: int = 0  # steps followed since the executor began
 
 
 @dataclass(frozen=True)
@@ -250,6 +274,7 @@ class Readings:
     ack: Optional[grip.Ack] = None  # the newest answer to a gripper command
     mode: Optional[str] = None  # the flight controller's mode, for seeing that a landing asked for was taken
     boundary: Optional[Tuple[Tuple[float, float], ...]] = None  # the flight boundary's corners in the local frame, when one is given
+    step: Optional[FrameStep] = None  # the position step guard's word, with its flag on; None: no guard
 
 
 @dataclass(frozen=True)
@@ -266,6 +291,7 @@ class Command:
     attempt: int = 0  # the number its acknowledgement must carry
     mode: Optional[str] = None  # LAND, on the tick it is asked for
     reason: str = ""
+    zero_velocity: bool = False  # with LOCAL, in a hold for a step: this tick the setpoint is a zero velocity, not the point
 
 
 class RecoveryFlight:
@@ -323,6 +349,12 @@ class RecoveryFlight:
         self._fail_reason = ""
         self._retreat_goal: Optional[Tuple[float, float]] = None
         self._legs = 0
+        # The position step guard. All of it stays as it is here with the flag off.
+        self.stepped = False  # the local frame has stepped at some time: no global setpoint and no RTL from then on
+        self.held_s = 0.0  # held for steps, in all: the mission's clock stood still for it
+        self._shift = (0.0, 0.0)  # how far everything held in the local frame has been moved
+        self._holding_step = False
+        self._hold_velocity = False  # the kind of the hold's last setpoint
 
     # --- small helpers -----------------------------------------------------------------
 
@@ -454,8 +486,18 @@ class RecoveryFlight:
 
     def update(self, r: Readings) -> Command:
         now = float(r.now_s)
+        guarded = self.plan.position_step_guard and r.step is not None
+        frame_moved_m = 0.0
+        if guarded:
+            now -= self.held_s  # the mission's clock: it stood still through every hold for a step
+            frame_moved_m = self._follow_frame(r.step)
+            if self.held_s >= STEP_HOLD_LIMIT_S:
+                r = replace(r, e=None, n=None, up=None, yaw_rad=None)  # a frame that keeps stepping: no position
+            if not r.step.hold or r.e is None:
+                self._holding_step = self._hold_velocity = False
         if self._started_s is None:
             self._started_s = self._state_since_s = now
+        last_s = self._last_s
         dt = 0.0 if self._last_s is None else min(MAX_TICK_S, max(0.0, now - self._last_s))
         self._last_s = now
         if self.state == SET_DOWN and self._set_down.phase == back.RELEASE and isinstance(r.ack, grip.Ack) and r.ack.attempt == self._set_down.attempt and r.ack.result == grip.ACK_OK:
@@ -469,7 +511,8 @@ class RecoveryFlight:
         # RTL can be flown with a pose and a GPS fix, in a mission that trusts GPS. Lost on the tick either is
         # missing; back only when both have been there for RTL_AGAIN_AFTER_S, so a fix that comes and goes does not
         # flip the abort (and its log line) twenty times a second.
-        if self.plan.gps_untrusted or r.fix is None or r.gps_trusted is False or None in (r.e, r.n, r.up):
+        if self.plan.gps_untrusted or r.fix is None or r.gps_trusted is False or None in (r.e, r.n, r.up) or self.stepped:
+            # (after a step of the local frame the flight controller's home is in coordinates that moved: never RTL again)
             self._position_missing_s, self._rtl_can_be_flown = now, False
         elif self._position_missing_s is None or now - self._position_missing_s >= RTL_AGAIN_AFTER_S:
             self._rtl_can_be_flown = True
@@ -501,6 +544,8 @@ class RecoveryFlight:
         self._previous_en = (r.e, r.n)
         if r.target is not None:
             self._last_target, self._target_seen_s = r.target, now
+        if guarded and r.step.hold:
+            return self._hold_for_step(r, now, last_s, frame_moved_m)
         if self._watch is not None and self.state in (CLIMB, RETURN):
             if self._watch.update(r.throttle, now, r.throttle_age_s):
                 return self._fail(now, "the throttle fell back to the empty hover's on the way: the bucket was lost")
@@ -513,6 +558,8 @@ class RecoveryFlight:
         if self.state == SEARCH:
             limit = self._search_length_m() / self.plan.search_speed_mps + LEG_SLACK_S + 60.0
         out_of_time = now - self._started_s >= self.plan.time_budget_s
+        if self.held_s:
+            out_of_time = now + self.held_s - self._started_s >= self.plan.time_budget_s  # the budget is the mission's whole time, held or not
         outstayed = limit is not None and now - since >= limit
         if self.state not in (CARRYING_FAULT, CHECKS) and (outstayed or (out_of_time and not carrying and self.state not in (RETREAT, LANDING))):
             why = f"{self.state} lasted over {limit:g} s" if outstayed else f"the time budget of {self.plan.time_budget_s:g} s ran out in {self.state}"
@@ -535,14 +582,61 @@ class RecoveryFlight:
             self.global_setpoints += 1
         return command
 
+    # --- the local frame steps (flag position_step_guard) ---------------------------------
+
+    def _follow_frame(self, step: FrameStep) -> float:
+        """Move everything held in the local frame by what the frame has moved since the last tick. Returns how far that was."""
+        if step.steps:
+            self.stepped = True  # (a step followed before this mission began counts: the coordinates had moved by then)
+        east, north = float(step.shift[0]) - self._shift[0], float(step.shift[1]) - self._shift[1]
+        if east == 0.0 and north == 0.0:
+            return 0.0
+        self._shift, self.stepped = (float(step.shift[0]), float(step.shift[1])), True
+
+        def moved(point: Any) -> Any:
+            return None if point is None else (point[0] + east, point[1] + north, *point[2:])
+
+        def placed(thing: Any) -> Any:  # an Anchor, a ReturnGoal or a Target: its latitude and longitude, if any, stay as they were taken
+            return None if thing is None else replace(thing, e=thing.e + east, n=thing.n + north)
+
+        self._cmd, self._pickup, self._search_centre = moved(self._cmd), moved(self._pickup), moved(self._search_centre)
+        self._retreat_goal, self._clear_goal, self._previous_en = moved(self._retreat_goal), moved(self._clear_goal), moved(self._previous_en)
+        self.homed, self._homing_candidate = moved(self.homed), moved(self._homing_candidate)
+        self._takeoff, self._leg_start, self._leg_goal, self._last_target = placed(self._takeoff), placed(self._leg_start), placed(self._leg_goal), placed(self._last_target)
+        return math.hypot(east, north)
+
+    def _hold_for_step(self, r: Readings, now: float, last_s: Optional[float], frame_moved_m: float) -> Command:
+        """A step of the local frame is being followed, or was until less than a second ago: hold. No descent, no
+        gripper command, no change of state, and no state's time runs.
+
+        The hold is where the vehicle is when it begins, and that point moves with the frame. While the frame is
+        moving the setpoint changes kind each tick, the point and a zero velocity by turns: ArduCopter's Guided mode
+        starts its position controller again at the vehicle's own position whenever the kind of setpoint changes
+        (mode_guided.cpp, pva_control_start), and that is what keeps the vehicle from chasing a frame that slides
+        with no reset reported (its controller's own target, shaped at the vehicle's speed and acceleration, is
+        left behind by such a slide). With the frame at rest the setpoint is the point.
+
+        The flight controller's own landing is not commanded over: there nothing is sent.
+        """
+        if last_s is not None:
+            self.held_s += now - last_s
+            self._last_s = last_s
+        why = "the local position stepped: holding while the step is followed, and a second more"
+        if self._landing or self.state in (LANDING, CARRYING_FAULT):
+            return Command(RUNNING, reason=why)
+        if not self._holding_step:
+            self._holding_step, self._cmd = True, (r.e, r.n, r.up)
+        self._hold_velocity = not self._hold_velocity if frame_moved_m > REANCHOR_M else False
+        return Command(RUNNING, LOCAL, *self._cmd, reason=why, zero_velocity=self._hold_velocity)
+
     # --- out to the bucket -------------------------------------------------------------
 
     def _checks(self, r: Readings, now: float, dt: float) -> Command:
         if self._takeoff is None:
             # Where the mission begins is over the takeoff point: its place in both frames, for the way back.
-            fix = r.fix if self._trusted(r) else None
+            fix = r.fix if self._trusted(r) and not self.stepped else None  # (after a step the latitude and longitude are in coordinates that moved)
             self._takeoff = back.Anchor(r.e, r.n, *(fix or (None, None)))
-        elif not self._takeoff.has_global and self._trusted(r):
+        elif not self._takeoff.has_global and self._trusted(r) and not self.stepped:
             self._takeoff = back.Anchor(self._takeoff.e, self._takeoff.n, *r.fix)
         if r.pickup_en is not None and r.agl_m is not None:
             away = math.hypot(r.pickup_en[0] - r.e, r.pickup_en[1] - r.n)
@@ -883,7 +977,7 @@ class RecoveryFlight:
         return None if self.homed is None else back.HomingFix(self.homed[0], self.homed[1], 0.0)
 
     def _return(self, r: Readings, now: float, dt: float) -> Command:
-        trusted = self._trusted(r)
+        trusted = self._trusted(r) and not self.stepped  # after a step of the local frame: in the local frame only, to the return point as it was moved
         goal = back.return_goal(self.plan.return_target, gps_trusted=trusted, takeoff=self._takeoff, flown_untrusted_m=self._flown_untrusted_m, vehicle_en=(r.e, r.n))
         homing = self._homing(r, goal, now)
         if homing is not None:
@@ -1091,7 +1185,7 @@ def plan_from_config(config: Any, features: Any, get_flag: Any, search_waypoints
     if not isinstance(engage, dict):
         raise ValueError(f"engage must be a block of the engage's settings, got {engage!r}")
     extra = dict(search_waypoints=tuple(search_waypoints), swing_shaping=bool(get_flag(features, SWING_FLAG)), gps_untrusted=bool(get_flag(features, UNTRUSTED_FLAG)),
-                 homing=any(bool(get_flag(features, flag)) for flag in HOMING_FLAGS))  # fmt: skip
+                 homing=any(bool(get_flag(features, flag)) for flag in HOMING_FLAGS), position_step_guard=bool(get_flag(features, STEP_FLAG)))  # fmt: skip
     if footprint_per_metre is not None:
         extra["footprint_per_metre"] = footprint_per_metre
     return_target = back.parse_return_target(config.get("return_target"))
@@ -1106,4 +1200,4 @@ def plan_from_config(config: Any, features: Any, get_flag: Any, search_waypoints
         raise ValueError(f"the engage's settings are not ones it has ({error})") from error
 
 
-__all__ = ["Plan", "Readings", "Target", "Command", "RecoveryFlight", "HomeHeight", "attach_home_height", "expanding_square", "plan_from_config", "FLAG", "UNTRUSTED_FLAG", "SWING_FLAG", "UNBUILT_FLAGS"]
+__all__ = ["Plan", "Readings", "FrameStep", "Target", "Command", "RecoveryFlight", "HomeHeight", "attach_home_height", "expanding_square", "plan_from_config", "FLAG", "UNTRUSTED_FLAG", "SWING_FLAG", "STEP_FLAG", "UNBUILT_FLAGS"]
