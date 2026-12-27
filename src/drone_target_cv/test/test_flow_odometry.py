@@ -307,6 +307,9 @@ def test_the_first_message_and_the_first_after_a_gap_carry_no_quality():
     back = fo.OpticalFlowMessages(FOCAL)  # a clock that steps back starts again
     assert back.fields(exact_sample(1, 0.2, 10.0, forward=1.0), SENT_FROM_NS)["quality"] == 0 and back.fields(exact_sample(2, 0.2, 10.0, forward=1.0), SENT_FROM_NS + 50_000_000)["quality"] == 200
     assert back.fields(exact_sample(3, 0.2, 10.0, forward=1.0), SENT_FROM_NS - 1_000_000_000)["quality"] == 0
+    assert back.fields(exact_sample(4, 0.2, 10.0, forward=1.0), SENT_FROM_NS - 950_000_000)["quality"] == 200
+    back.reset()  # the last message did not leave
+    assert back.fields(exact_sample(5, 0.2, 10.0, forward=1.0), SENT_FROM_NS - 900_000_000)["quality"] == 0
 
 
 def test_a_message_too_soon_after_the_last_is_not_sent_and_the_next_is_scaled_by_the_time_since_the_one_that_was():

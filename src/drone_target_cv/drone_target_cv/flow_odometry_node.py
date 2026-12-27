@@ -44,7 +44,9 @@ What goes out, each stamped with the frame's stamp:
                               arrived, so one message leaves each time the
                               node handles frames, however many it handles
                               together: the newest sample's, quality 0
-                              included, scaled by the node's clock.
+                              included, scaled by the simulation's time
+                              when the node is on it and otherwise by a
+                              clock nothing sets.
 
 Images are taken with a queue of one. A frame that is not the calibrated
 mode's shape is not used.
@@ -54,6 +56,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 from typing import Any, Optional, Tuple
 
 import rclpy
@@ -69,7 +72,12 @@ OPTICAL_FLOW_TOPIC = "/mavros/optical_flow/raw/send"
 FRAME_WAIT_S = 0.25  # how long a frame waits for the pose history to reach its moment
 MAX_WAITING = 8  # frames held at once; an older one is handled as it is
 REPORT_EVERY_S = 10.0
+NOT_SENT_TOO_SOON = "a message was not sent: too soon after the last"
 S = 1_000_000_000
+
+
+def _steady_ns() -> int:
+    return time.monotonic_ns()
 
 
 def image_to_picture(message: Any):
@@ -225,8 +233,9 @@ class FlowOdometryNode(Node):
             return
         (sample, header), self._unsent = self._unsent, None
         try:
-            fields = self._messages.fields(sample, self.get_clock().now().nanoseconds)
+            fields = self._messages.fields(sample, self._send_clock_ns())
             if fields is None:  # too soon after the last message: the flight controller would read the two as one
+                self.whys[NOT_SENT_TOO_SOON] = self.whys.get(NOT_SENT_TOO_SOON, 0) + 1  # in the report: a clock that stands still sends nothing
                 return
             flow = self._OpticalFlow()
             flow.header.stamp, flow.header.frame_id = header.stamp, header.frame_id
@@ -236,8 +245,18 @@ class FlowOdometryNode(Node):
             flow.quality, flow.ground_distance = int(fields["quality"]), float(fields["ground_distance"])
             self._outputs[OPTICAL_FLOW_TOPIC].publish(flow)
         except Exception as error:  # noqa: BLE001  (as for a frame: said, and the next one is taken)
+            self._messages.reset()  # the message did not leave: the next must not be scaled by the time since it
             self.whys["a message could not be sent"] = self.whys.get("a message could not be sent", 0) + 1
             self.get_logger().error(f"Flow odometry: a sample could not be sent to the flight controller ({error})", throttle_duration_sec=5.0)
+
+    def _send_clock_ns(self) -> int:
+        """The moment a message leaves, on a clock that runs beside the flight controller's own.
+
+        The simulation's time when the node is on it, as SITL's flight controller is. Otherwise a clock nothing sets:
+        the system's can be stepped by a time sync, and a step between two messages mis-scales the second.
+        """
+        clock = self.get_clock()
+        return int(clock.now().nanoseconds) if getattr(clock, "ros_time_is_active", False) else _steady_ns()
 
     def _process_frame(self, stamp_ns: int, picture: Any, header: Any) -> None:
         # One bad frame must not end the node: what fails is said, and the next frame is taken.
@@ -260,7 +279,7 @@ class FlowOdometryNode(Node):
         status.data = json.dumps({"stamp_ns": sample.stamp_ns, "quality": sample.quality, "why": sample.why, "shift_px": [round(value, 3) for value in sample.shift_px],
                                   "height_m": round(sample.height_m, 3), "height_source": height_source, "dt_s": round(sample.dt_s, 4), "patches": sample.patches,
                                   "forward_mps": round(sample.forward_mps, 4), "right_mps": round(sample.right_mps, 4), "east_mps": round(sample.east_mps, 4), "north_mps": round(sample.north_mps, 4),
-                                  "sent": bool(self._send)})  # fmt: skip  ("sent": this sample goes to the flight controller as OPTICAL_FLOW, below)
+                                  "sent": bool(self._send)})  # fmt: skip  ("sent": the node gives its samples to the flight controller as OPTICAL_FLOW, by _send_newest's rule)
         self._outputs[STATUS_TOPIC].publish(status)
         if self._send:
             self._unsent = (sample, header)  # sent by _send_newest once the frames handled together are done
