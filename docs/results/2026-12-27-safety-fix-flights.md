@@ -1,6 +1,6 @@
 # The three flight-safety fixes of pull request 22, flown in the sim (2026-12-27)
 
-Pull request 22 (`3fae6ec`) fixed three flight-safety faults behind flags that are off, and tested them in code only. Here each is flown in the case it was made for. The flight code is `main` at `b6462cf`; no flight code, limit, gain or tuned value was changed. Every number below is from the simulator's own records (true poses from Gazebo in `trace.jsonl`, the gripper bridge's release, MAVProxy's MAVLink log), read by `sim/safety_marks.py`; the mission's log is quoted for what it said, not for the verdict.
+Pull request 22 (`3fae6ec`) fixed three flight-safety faults behind flags that are off, and tested them in code only. Here each is flown in the case it was made for. The flight code is `main` at `b6462cf`; no flight code, limit, gain or tuned value was changed. Line numbers below are that commit's. Pull request 30 (`position_step_guard`) reached `main` after these flights; with its flag off, as it is by default, the recovery's commands were compared with the code before it and were the same (`docs/results/2026-12-27-position-step-guard.md`). Every number below is from the simulator's own records (true poses from Gazebo in `trace.jsonl`, the gripper bridge's release, MAVProxy's MAVLink log), read by `sim/safety_marks.py`; the mission's log is quoted for what it said, not for the verdict.
 
 ## Verdicts
 
