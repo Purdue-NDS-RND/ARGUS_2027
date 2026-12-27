@@ -1,0 +1,56 @@
+# The survey over ground that rose, and then the rangefinder lost (LOC-1, flown by LOC-3; the fix of pull request
+# 22 to survey_search). The survey of survey_dip.yaml: 40 s after arming, in the middle of the survey, the
+# rangefinder begins to read 0.75 of the true range, as it would over ground 2.7 m higher (the dip is made in the
+# sensor: see survey_dip.yaml), and goes on reading so. The guard waits and climbs until the reading is the survey
+# height again: the vehicle is then about 14.2 m above the flat ground, 10.67 m above the ground it was told of.
+# 12 s after the dip began, the reading is lost: it is twice the true range for 25 s, over 28 m, beyond the 12 m the
+# mission's height estimator takes from the sensor. (When the fault ends the reading is the true 14 m, which is
+# beyond 12 m too: the reading stays lost for as long as the vehicle is up there.) The barometer's height, which
+# only knows home, then says the vehicle is 3 m too high. Before the fix the survey came down those 3 m, three
+# seconds after the loss. Now a height that is not the rangefinder's may raise the survey and never lower it.
+# The mark is in the simulator's true heights, not here: from the loss on the vehicle is never more than 0.3 m
+# under the height it had at the loss, while the survey is flown (python3 sim/safety_marks.py survey <run folder>).
+# The judge wants the track ends passed in order, by east and north only. The lines the log must have are the
+# guard's climb, and the survey flown to its end.
+# Variant "off" is every flag false: the survey mission is skipped.
+description: Survey with the rangefinder reading 0.75 of the range from mid-track, then lost for 25 s; the survey must not come down on the barometer's height.
+mission: waypoint_navigation
+site: apollo_xi
+seed: 1
+timeout_s: 600
+sequence: search_pattern_demo.yaml
+params: mission_params.yaml
+sim_time: true
+sensor_profile: survey
+dds_profile: large_frames
+flags:
+  use_frame_time_pose: true
+  use_height_estimator: true
+  survey_search: true
+survey:
+  mission: search_pattern
+  boundary: true
+  area:
+    - {east_m: 20.0, north_m: 10.0}
+    - {east_m: 80.0, north_m: 10.0}
+    - {east_m: 80.0, north_m: 50.0}
+    - {east_m: 20.0, north_m: 50.0}
+waypoints:
+  mission: search_pattern
+  points:
+    - {name: track1_start, east_m: 20.0, north_m: 17.92, height_m: 10.668}
+    - {name: track1_end, east_m: 80.0, north_m: 17.92, height_m: 10.668}
+    - {name: track2_start, east_m: 80.0, north_m: 30.0, height_m: 10.668}
+    - {name: track2_end, east_m: 20.0, north_m: 30.0, height_m: 10.668}
+    - {name: track3_start, east_m: 20.0, north_m: 42.08, height_m: 10.668}
+    - {name: track3_end, east_m: 80.0, north_m: 42.08, height_m: 10.668}
+judge:
+  tolerance_m: 2.5
+  dimensions: 2
+expect_log:
+  - "is under 8.22 m: climbing back"
+  - "back at the survey height"
+wind: {level: calm}
+gps_events:
+  - {at_s: 40.0, kind: rangefinder, scale: 0.75}              # the ground reads 2.7 m higher, until the loss
+  - {at_s: 52.0, kind: rangefinder, scale: 2.0, for_s: 25.0}  # the reading lost: over 28 m at the height the survey has climbed to
