@@ -2,6 +2,7 @@
 
 import math
 import sys
+import types
 from pathlib import Path
 
 import cv2
@@ -10,6 +11,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import flow_receiver as receiver  # noqa: E402
 from drone_target_cv import flow_odometry as fo  # noqa: E402
 
 FOCAL = 233.87  # the sim's flow camera at 320 px wide
@@ -217,20 +221,169 @@ def test_a_larger_or_coloured_frame_is_shrunk_to_the_flow_picture_and_a_clock_th
         fo.FlowOdometry(0.0)
 
 
-def test_the_sample_as_the_optical_flow_message_carries_it():
-    field = ground()
-    sample = fed([view(field, dx=-1.0 * index, dy=1.5 * index) for index in range(10)])[-1]
-    fields = fo.mavlink_fields(sample, FOCAL)
-    assert fields["quality"] == sample.quality and fields["ground_distance"] == 10.0 and fields["flow"] == sample.shift_px
-    assert fields["flow_comp_m"] == (sample.forward_mps, -sample.right_mps)  # forward and left: the body frame ROS uses
-    assert fields["flow_rate"][1] == pytest.approx(sample.shift_px[1] / (FOCAL * sample.dt_s))
-    none = fo.mavlink_fields(fo.FlowSample(1, 0.133, 0, "no texture in the picture (a bare surface)", height_m=7.0), FOCAL)
-    assert none == {"flow": (0.0, 0.0), "flow_comp_m": (0.0, 0.0), "flow_rate": (0.0, 0.0), "quality": 0, "ground_distance": 7.0}
-    assert fo.FLAG == "flow_odometry" and (fo.WIDTH, fo.HEIGHT, fo.FRAMES_APART) == (320, 200, 4)
-
+# --- The sample as MAVLink's OPTICAL_FLOW, read by the model of MAVROS and ArduPilot 4.6.3 in flow_receiver.py ---
 
 TAIL_UP_MOUNT = ((0.0, 1.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, -1.0))  # the picture's top to the tail: its x is the vehicle's left, its y its front
 LEFT_UP_MOUNT = ((1.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, -1.0))  # turned a quarter: the picture's x is the vehicle's front, its y its right
+SENT_FROM_NS = 184_000_000_000
+
+
+def exact_sample(stamp_ns, dt_s, height_m, forward=0.0, right=0.0, roll_rate=0.0, pitch_rate=0.0, quality=200):
+    """A sample of exactly this motion, as the nose-up camera pictures it: flying forward moves the content towards the tail (+y), flying
+    right moves it left (-x); the right side going down moves it right (+x), the nose going up moves it towards the tail (+y)."""
+    turned = (FOCAL * roll_rate * dt_s, FOCAL * pitch_rate * dt_s)
+    shift = (turned[0] - right * FOCAL * dt_s / height_m, turned[1] + forward * FOCAL * dt_s / height_m)
+    return fo.FlowSample(stamp_ns, dt_s, quality, "", shift, turned, forward, right, forward, -right, height_m, 0)
+
+
+def as_message(fields):
+    """The fields as the mavros_msgs/OpticalFlow the node fills from them."""
+    return types.SimpleNamespace(flow=types.SimpleNamespace(x=fields["flow"][0], y=fields["flow"][1]), quality=fields["quality"])
+
+
+def sent_exactly(hz, seconds, height_m, **motion):
+    """(when it left, the message) for a steady motion sampled exactly, one message for each frame at `hz`, each from two frames four apart."""
+    messages, sent = fo.OpticalFlowMessages(FOCAL), []
+    for index in range(int(seconds * hz) + 1):
+        leaves_ns = SENT_FROM_NS + round(index * 1.0e9 / hz)
+        sent.append((leaves_ns, as_message(messages.fields(exact_sample(leaves_ns, 4.0 / hz, height_m, **motion), leaves_ns))))
+    return sent
+
+
+def mean(values):
+    return sum(values) / len(values)
+
+
+@pytest.mark.parametrize("hz", (20, 120))
+@pytest.mark.parametrize("height_m", (3.0, 5.0, 10.0))
+@pytest.mark.parametrize("forward, right", ((1.0, 0.0), (0.0, 1.0)))
+def test_the_flight_controller_reads_one_metre_a_second_within_one_count_of_the_message(hz, height_m, forward, right):
+    sent = sent_exactly(hz, 2.0, height_m, forward=forward, right=right)
+    readings = receiver.received(sent)
+    assert len(readings) == len(sent) and all(reading.messages == 1 for reading in readings)
+    one_count = receiver.one_count_mps(height_m, 1.0 / hz)  # 0.5 m/s at 10 m and 20 messages a second, 0.025 m/s at 3 m and 120
+    read = [reading.velocity(height_m) for reading in readings[1:]]
+    assert max(abs(velocity[0] - forward) for velocity in read) <= one_count and max(abs(velocity[1] - right) for velocity in read) <= one_count, read[:6]
+    # What rounding to a whole count leaves is carried into the next message: over the two seconds nothing is lost.
+    assert mean([velocity[0] for velocity in read]) == pytest.approx(forward, abs=0.02) and mean([velocity[1] for velocity in read]) == pytest.approx(right, abs=0.02)
+    assert not readings[0].taken and all(reading.taken for reading in readings[1:])  # the first message has no time before it to be scaled by
+
+
+@pytest.mark.parametrize("hz", (20, 120))
+@pytest.mark.parametrize("roll_rate, pitch_rate", ((0.3, 0.0), (0.0, 0.3), (-0.2, 0.25)))
+def test_turning_stays_in_the_message_and_the_flight_controllers_own_gyro_makes_it_no_velocity(hz, roll_rate, pitch_rate):
+    """A hover that rolls and pitches. The node's own velocity has the turning taken out; the message must not, because the reader takes it out again."""
+    height_m = 5.0
+    one_count = receiver.one_count_mps(height_m, 1.0 / hz)
+    readings = receiver.received(sent_exactly(hz, 2.0, height_m, roll_rate=roll_rate, pitch_rate=pitch_rate), gyro=lambda time_s: (roll_rate, pitch_rate))[1:]
+    assert all(reading.taken for reading in readings)
+    for reading in readings:
+        assert reading.flow_rate[0] == pytest.approx(roll_rate, abs=1.0 / hz) and reading.flow_rate[1] == pytest.approx(pitch_rate, abs=1.0 / hz)  # the turning is in it
+        assert abs(reading.velocity(height_m)[0]) <= one_count and abs(reading.velocity(height_m)[1]) <= one_count
+    assert mean([reading.velocity(height_m)[0] for reading in readings]) == pytest.approx(0.0, abs=0.02)
+    assert mean([reading.velocity(height_m)[1] for reading in readings]) == pytest.approx(0.0, abs=0.02)
+    # Flying while turning: what the gyro leaves is the flight.
+    flying = receiver.received(sent_exactly(hz, 2.0, height_m, forward=1.0, right=-0.5, roll_rate=roll_rate, pitch_rate=pitch_rate), gyro=lambda time_s: (roll_rate, pitch_rate))[1:]
+    assert mean([reading.velocity(height_m)[0] for reading in flying]) == pytest.approx(1.0, abs=0.02) and mean([reading.velocity(height_m)[1] for reading in flying]) == pytest.approx(-0.5, abs=0.02)
+    assert all(abs(reading.velocity(height_m)[0] - 1.0) <= one_count and abs(reading.velocity(height_m)[1] + 0.5) <= one_count for reading in flying)
+
+
+def test_the_first_message_and_the_first_after_a_gap_carry_no_quality():
+    """The flight controller cannot scale a message with no message less than 0.5 s before it: it reads it as standing still, with the quality it came with."""
+    backend = receiver.ApOpticalFlowMav()
+    backend.handle_msg(100_000_000, 7, -3, 200)
+    still = backend.update(100.0, (0.2, 0.1))
+    assert still.taken and still.velocity(10.0) == (0.0, 0.0) and still.body_rate == (0.0, 0.0)  # the reader's side of it: a message that came with quality is used
+    messages = fo.OpticalFlowMessages(FOCAL)
+    leaves, qualities = SENT_FROM_NS, []
+    for wait_ms in (0, 50, 50, 600, 50, 50, 450, 50, 499, 50):
+        leaves += wait_ms * 1_000_000
+        fields = messages.fields(exact_sample(leaves, 0.2, 10.0, forward=1.0), leaves)
+        qualities.append(fields["quality"])
+        if fields["quality"] == 0:
+            assert fields["flow"] == (0.0, 0.0) and fields["flow_comp_m"] == (0.0, 0.0) and fields["flow_rate"] == (0.0, 0.0)
+    # 450 and 499 ms are short of the flight controller's 0.5 s on this clock, and may not be on its own: they count as gaps too.
+    assert qualities == [0, 200, 200, 0, 200, 200, 0, 200, 0, 200] and fo.MESSAGE_GAP_S < receiver.TIMEOUT_S
+    back = fo.OpticalFlowMessages(FOCAL)  # a clock that steps back starts again
+    assert back.fields(exact_sample(1, 0.2, 10.0, forward=1.0), SENT_FROM_NS)["quality"] == 0 and back.fields(exact_sample(2, 0.2, 10.0, forward=1.0), SENT_FROM_NS + 50_000_000)["quality"] == 200
+    assert back.fields(exact_sample(3, 0.2, 10.0, forward=1.0), SENT_FROM_NS - 1_000_000_000)["quality"] == 0
+    assert back.fields(exact_sample(4, 0.2, 10.0, forward=1.0), SENT_FROM_NS - 950_000_000)["quality"] == 200
+    back.reset()  # the last message did not leave
+    assert back.fields(exact_sample(5, 0.2, 10.0, forward=1.0), SENT_FROM_NS - 900_000_000)["quality"] == 0
+
+
+def test_a_message_too_soon_after_the_last_is_not_sent_and_the_next_is_scaled_by_the_time_since_the_one_that_was():
+    """Messages inside one of the flight controller's updates are averaged, and the mean is multiplied by the time since the update before.
+
+    The node handles the frames that waited for a pose together: four messages, each scaled for the 1/120 s between its frames (1 m/s at
+    10 m is 12 counts), leaving together 30 times a second, are read as 4 m/s. So a message is scaled by the time since the last one left.
+    """
+    together = [(SENT_FROM_NS + round(group * 1.0e9 / 30) + nth * 200_000, types.SimpleNamespace(flow=types.SimpleNamespace(x=0.0, y=-12.0), quality=200)) for group in range(3) for nth in range(4)]
+    four_times = receiver.received(together)[-1]
+    assert four_times.messages == 4 and four_times.velocity(10.0)[0] == pytest.approx(4.0, abs=0.05)
+    messages = fo.OpticalFlowMessages(FOCAL)
+    sent = []
+    for after_ms in (0, 50, 51, 100, 150):
+        leaves = SENT_FROM_NS + after_ms * 1_000_000
+        fields = messages.fields(exact_sample(leaves, 0.2, 10.0, forward=1.0), leaves)
+        if fields is not None:
+            sent.append((leaves, as_message(fields)))
+    assert [(leaves - SENT_FROM_NS) // 1_000_000 for leaves, _ in sent] == [0, 50, 100, 150] and fo.MIN_BETWEEN_MESSAGES_S > 1.0 / receiver.UPDATE_HZ
+    assert [reading.velocity(10.0)[0] for reading in receiver.received(sent)[1:]] == pytest.approx([1.0, 1.0, 1.0], abs=1e-3)
+    # Messages that leave unevenly are each scaled by their own time: the flight controller's clock sees the same times.
+    uneven, sent = fo.OpticalFlowMessages(FOCAL), []
+    for after_ms in (0, 20, 100, 120, 200, 230, 300):
+        leaves = SENT_FROM_NS + after_ms * 1_000_000
+        sent.append((leaves, as_message(uneven.fields(exact_sample(leaves, 0.2, 10.0, forward=1.0), leaves))))
+    read = [reading.velocity(10.0)[0] for reading in receiver.received(sent)[1:]]
+    assert mean(read) == pytest.approx(1.0, abs=0.1) and all(abs(value - 1.0) <= 10.0 * 0.08 for value in read), read  # one count is at most 0.8 m/s at these times
+
+
+def test_what_rounding_to_a_whole_count_leaves_is_carried_so_a_slow_drift_is_not_sent_as_standing_still():
+    """0.2 m/s at 10 m and 20 messages a second is 0.4 of a count: rounded by itself it would be 0 for ever."""
+    sent = sent_exactly(20, 5.0, 10.0, right=0.2)
+    counts = [message.flow.x for _, message in sent[1:]]
+    assert set(counts) == {0.0, -1.0} and all(message.flow.y == 0.0 for _, message in sent)
+    assert mean([reading.velocity(10.0)[1] for reading in receiver.received(sent)[1:]]) == pytest.approx(0.2, abs=0.01)
+    # A sample without quality, or a gap, drops what was carried: it belonged to a motion that is no longer followed.
+    messages = fo.OpticalFlowMessages(FOCAL)
+    first = [messages.fields(exact_sample(index, 0.2, 10.0, right=0.2), SENT_FROM_NS + index * 50_000_000)["flow"][0] for index in range(2)]
+    assert first == [0.0, 0.0]  # the first has no quality; the second is 0.4 of a count, and carries it
+    messages.fields(fo.FlowSample(2, 0.2, 0, "no texture in the picture (a bare surface)", height_m=10.0), SENT_FROM_NS + 2 * 50_000_000)
+    assert [messages.fields(exact_sample(index, 0.2, 10.0, right=0.2), SENT_FROM_NS + index * 50_000_000)["flow"][0] for index in (3, 4)] == [0.0, -1.0]  # 0.4 again, not 0.8
+
+
+def test_the_message_is_the_same_however_the_camera_is_mounted_and_its_other_fields_are_in_the_frame_mavros_turns_them_from():
+    nose_up = exact_sample(1, 0.2, 10.0, forward=1.0, right=0.5, roll_rate=0.1, pitch_rate=-0.2)
+    sx, sy = nose_up.shift_px
+    rx, ry = nose_up.rotation_px
+    same = None
+    for mount, shift, rotation in ((fo.NOSE_UP_MOUNT, (sx, sy), (rx, ry)), (TAIL_UP_MOUNT, (-sx, -sy), (-rx, -ry)), (LEFT_UP_MOUNT, (-sy, sx), (-ry, rx))):
+        sample = fo.FlowSample(1, 0.2, 200, "", shift, rotation, 1.0, 0.5, 1.0, -0.5, 10.0, 0)
+        messages = fo.OpticalFlowMessages(FOCAL, mount)
+        messages.fields(sample, SENT_FROM_NS)
+        fields = messages.fields(sample, SENT_FROM_NS + 50_000_000)
+        assert same is None or (fields.keys() == same.keys() and all(fields[key] == pytest.approx(same[key]) for key in same))  # field by field: pytest's approx takes no tuples inside a dictionary
+        same = fields
+        assert fo.flow_rate_body(sample, FOCAL, mount) == pytest.approx((0.1 - 0.5 / 10.0, -(-0.2 + 1.0 / 10.0)))  # about forward: roll less right over height; about left: minus (pitch plus forward over height)
+    assert same["flow_rate"] == pytest.approx((0.05, 0.1)) and same["flow"] == (1.0, 2.0)  # 0.05 and 0.1 rad/s over 0.05 s; MAVROS turns y over
+    assert same["flow_comp_m"] == (1.0, -0.5) and same["quality"] == 200 and same["ground_distance"] == 10.0  # forward and left, the turning taken out
+    assert all(float(value).is_integer() for value in same["flow"])  # whole numbers, so that MAVROS's cut to int16 changes nothing
+    none = fo.OpticalFlowMessages(FOCAL)
+    none.fields(nose_up, SENT_FROM_NS)
+    assert none.fields(fo.FlowSample(1, 0.133, 0, "no texture in the picture (a bare surface)", height_m=7.0), SENT_FROM_NS + 50_000_000) == {
+        "flow": (0.0, 0.0), "flow_comp_m": (0.0, 0.0), "flow_rate": (0.0, 0.0), "quality": 0, "ground_distance": 7.0}  # fmt: skip
+    assert fo.FLAG == "flow_odometry" and (fo.WIDTH, fo.HEIGHT, fo.FRAMES_APART) == (320, 200, 4)
+
+
+def test_a_flow_no_int16_holds_is_held_at_the_fields_end_and_never_left_to_mavros():
+    messages = fo.OpticalFlowMessages(FOCAL)
+    messages.fields(exact_sample(1, 0.2, 10.0), SENT_FROM_NS)
+    wild = messages.fields(fo.FlowSample(2, 0.2, 200, "", (1.0e9, -1.0e9), (0.0, 0.0), 0.0, 0.0, 0.0, 0.0, 10.0, 0), SENT_FROM_NS + 50_000_000)
+    assert wild["flow"] == (32767.0, 32767.0) and receiver.through_mavros(as_message(wild)) == {"flow_x": 32767, "flow_y": -32767, "quality": 200}
+    assert messages.fields(exact_sample(3, 0.2, 10.0), SENT_FROM_NS + 100_000_000)["flow"] == (0.0, 0.0)  # and nothing of it is carried
+    broken = messages.fields(fo.FlowSample(4, 0.2, 200, "", (float("nan"), 0.0), (0.0, 0.0), 0.0, 0.0, 0.0, 0.0, 10.0, 0), SENT_FROM_NS + 150_000_000)
+    assert broken["quality"] == 0 and broken["flow"] == (0.0, 0.0)
 
 
 def test_the_mount_says_how_the_picture_sits_on_the_vehicle_for_the_velocity_and_for_the_turning_taken_out():
